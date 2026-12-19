@@ -34,6 +34,7 @@ local L = {
 	AH_CHEAPER = "Auction house: %s each",
 	VENDOR_CHEAPER = "Vendor: %s each",
 	BANK = "In your bank: %d",
+	ACCOUNT = "In the " .. (ACCOUNT_BANK_PANEL_TITLE or "Account bank") .. ": %d",
 	MAIL = "In your mailbox: %d",
 	BOUGHT = "Bought, in the mail: %d",
 	ALT = "%s: %d",
@@ -90,7 +91,7 @@ local function Needs()
 	local out = {}
 	for _, e in ipairs(ns.Profiles.Missing()) do
 		local left = Left(e.id)
-		local n = e.missing - ns.Stock.Bank(e.id) - ns.Stock.Mail(e.id) - left
+		local n = e.missing - ns.Stock.Bank(e.id) - ns.Stock.Account(e.id) - ns.Stock.Mail(e.id) - left
 		out[#out + 1] = { id = e.id, n = math.max(0, n), left = left }
 	end
 	return out
@@ -143,8 +144,9 @@ local function Tip(e, text, c)
 end
 
 local function StockTip(e, id, left)
-	local bank, mail = ns.Stock.Bank(id), ns.Stock.Mail(id)
+	local bank, account, mail = ns.Stock.Bank(id), ns.Stock.Account(id), ns.Stock.Mail(id)
 	if bank > 0 then Tip(e, L.BANK:format(bank)) end
+	if account > 0 then Tip(e, L.ACCOUNT:format(account)) end
 	if mail > 0 then Tip(e, L.MAIL:format(mail)) end
 	if left > 0 then Tip(e, L.BOUGHT:format(left)) end
 	for i, a in ipairs(ns.Stock.Alts(id)) do

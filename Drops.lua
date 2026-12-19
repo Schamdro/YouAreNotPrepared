@@ -4,6 +4,9 @@ ns.Drops = D
 
 -- A source counts as good down to this share of the best chance.
 local GOOD = 0.25
+-- Raids that are not open on Forever: Molten Core, Blackwing Lair, Zul'Gurub, Ruins of Ahn'Qiraj, Ahn'Qiraj Temple,
+-- Naxxramas.
+local CLOSED = { [409] = true, [469] = true, [309] = true, [509] = true, [531] = true, [533] = true }
 
 local cache, entrances = {}, {}
 
@@ -26,7 +29,7 @@ local function Points(s)
 	for m, x, y in s:gmatch("(%d+),(%-?%d+),(%-?%d+)") do
 		m = tonumber(m)
 		local p
-		if m > 1 then p = Entrance(m) else p = { map = m, x = tonumber(x), y = tonumber(y) } end
+		if m > 1 then p = not CLOSED[m] and Entrance(m) else p = { map = m, x = tonumber(x), y = tonumber(y) } end
 		if p and not seen[p] then
 			seen[p] = true
 			out[#out + 1] = p

@@ -380,7 +380,7 @@ function Waypoints.Start(missing, area)
 	for _, e in ipairs(missing or ns.Profiles.Missing()) do
 		local mail = ns.Stock.Mail(e.id)
 		if mail > 0 and mailbox then Add(mailbox, e.id) end
-		if e.missing > mail + ns.Stock.Bank(e.id) then
+		if e.missing > mail + ns.Stock.Bank(e.id) + ns.Stock.Account(e.id) then
 			local b = ns.Sources.Best(e.id, m, px, py, area)
 			if b and STOPS[b.kind] and b.x then Add(b, e.id) end
 		end

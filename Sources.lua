@@ -335,6 +335,8 @@ local function StockSource(itemID, map, x, y)
 	end
 	n = St.Bank(itemID)
 	if n > 0 then return { kind = "bank", count = n } end
+	n = St.Account(itemID)
+	if n > 0 then return { kind = "account", count = n } end
 	local alt = St.Alts(itemID)[1]
 	if alt then return { kind = "alt", name = alt.name, count = alt.bags + alt.bank + alt.mail } end
 end
@@ -349,7 +351,7 @@ local function OtherSource(itemID, map, x, y)
 	return src
 end
 
--- A vendor or the auction house; without one your mailbox, bank or alts; then a class, an NPC or a drop.
+-- A vendor or the auction house; without one your mailbox, bank, account bank or alts; then a class, an NPC or a drop.
 function S.Best(itemID, map, x, y, area)
 	local pref = S.Pref(itemID)
 	local src = BuySource(itemID, map, x, y, area, pref) or StockSource(itemID, map, x, y) or OtherSource(itemID, map, x, y)

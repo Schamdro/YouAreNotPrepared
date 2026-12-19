@@ -13,7 +13,7 @@ The profile editor creates, renames, copies and deletes profiles. Delete needs a
 
 - **Use on:** choose a character and tick "Primary", "Secondary" or both under "Active with talents". A character uses every profile that is ticked for its current talents. The line "Also used by" shows the other characters that use the selected profile.
 - **Lists:** each profile has a base list and can have modes. Choose one in the List dropdown; the tabs Items, Buffs, Schedule and Triggers show that list.
-- **Items:** add items by item id, by shift-clicking an item, or by dragging it from your bags onto the list. Then set the count you want in your bags. Only your bags count; the popup shows what is in your bank, your mailbox and on your other characters.
+- **Items:** add items by item id, by shift-clicking an item, or by dragging it from your bags onto the list. Then set the count you want in your bags. Only your bags count; the popup shows what is in your bank, the Account Bank, your mailbox and on your other characters.
 - **Buffs:** "Add buff" offers the world buffs, the buffs of each class and the buffs you have right now. Each buff has a minimum in minutes: with less time left it counts as missing. 0 means any time left.
 - **Schedule:** with "Timeframe" ticked, the list counts only within that time, every week on the ticked days or once on a date, by your computer's clock. Below, tick the raids the list prepares you for (see Raids).
 - **Triggers:** extra moments when this list warns (see List triggers).
@@ -53,7 +53,7 @@ In the Triggers tab you can tick when a list warns: "In area" and "Leaving area"
 
 ### The popup
 
-The popup has a section for missing items and one for missing buffs; click a header to open it. Each item row shows what you have and need and where to get the rest: "Vendor" or "Auction" with the price for the missing amount, your mailbox, your bank or another character that has it, the class that makes it, an NPC that hands it out, a mob that drops it, or "No known source". Items in your mailbox count as missing until you take them out; the rows and the header show how many are in your mailbox, your bank and on your other characters. "Total cost" adds up the prices of what you still have to buy, without what is in your bank and mailbox. Each buff row shows the time left, the minimum and where to get the buff. Hover a row to see the item and the place; shift-click links the item.
+The popup has a section for missing items and one for missing buffs; click a header to open it. Each item row shows what you have and need and where to get the rest: "Vendor" or "Auction" with the price for the missing amount, your mailbox, your bank, the Account Bank or another character that has it, the class that makes it, an NPC that hands it out, a mob that drops it, or "No known source". Items in your mailbox count as missing until you take them out; the rows and the header show how many are in your mailbox, your bank, the Account Bank and on your other characters. "Total cost" adds up the prices of what you still have to buy, without what is in your bank, the Account Bank and your mailbox. Each buff row shows the time left, the minimum and where to get the buff. Hover a row to see the item and the place; shift-click links the item.
 
 A vendor or auction house in the capital city you are in, otherwise in your zone, comes first. When the other one is cheaper, the row is orange; click it and tick "Always buy from vendor" or "Always buy auction" to use that one for the item from now on.
 
@@ -61,11 +61,11 @@ A vendor or auction house in the capital city you are in, otherwise in your zone
 
 ### Bank, mailbox and other characters
 
-The addon reads your bank and your mailbox when you open them and remembers, for each character, how many of your listed items are in its bags, bank and mailbox. Auctions you buy out count as in the mailbox right away. Other characters count only when they are of the same faction.
+The addon reads your bank and your mailbox when you open them and remembers, for each character, how many of your listed items are in its bags, bank and mailbox. While the bank is open it also reads the Account Bank and keeps it once for all your characters. Auctions you buy out count as in the mailbox right away. Other characters count only when they are of the same faction.
 
 ### Buying
 
-Near a vendor that sells missing items, a small window lists what to buy there with the cost and the total. Talk to the vendor and "Buy all" buys it, one purchase after another, until you click "Stop" or your money or bag space runs out. Near an auctioneer or at the auction house, a window lists the missing items the popup gets from the auction house, with the total. At the auction house it searches each item, and each click on "Buy all" buys the next one at the current price. An auction that costs more than the price from your price source by more than the "Price warning" setting, 20% by default, is marked and left out of "Buy all"; its own Buy button buys it. What is in your bank or mailbox is left out of both windows, and auctions you buy show as "In the mail".
+Near a vendor that sells missing items, a small window lists what to buy there with the cost and the total. Talk to the vendor and "Buy all" buys it, one purchase after another, until you click "Stop" or your money or bag space runs out. Near an auctioneer or at the auction house, a window lists the missing items the popup gets from the auction house, with the total. At the auction house it searches each item, and each click on "Buy all" buys the next one at the current price. An auction that costs more than the price from your price source by more than the "Price warning" setting, 20% by default, is marked and left out of "Buy all"; its own Buy button buys it. What is in your bank, the Account Bank or your mailbox is left out of both windows, and auctions you buy show as "In the mail".
 
 ### Raids
 
@@ -85,7 +85,7 @@ Without any of them, only vendors are used.
 
 The shipped data holds the vendors, auctioneers and mailboxes of Eastern Kingdoms and Kalimdor. The addon also learns the vendors (with their items and prices), auctioneers and mailboxes you visit. What it learns is shared by all characters of your account and replaces the shipped data of that vendor or auctioneer.
 
-Items that no vendor or auction house offers come from your mailbox, your bank or another character when one has them. Otherwise the popup names your own class or a group member nearby whose class makes the item, such as conjured water or a healthstone, or an NPC that hands it out, for example as a quest reward. With **GrindValue** installed, it also names a mob near you that drops the item with a good chance, and the chance. For an NPC or mob inside a dungeon or raid, the route leads to its entrance.
+Items that no vendor or auction house offers come from your mailbox, your bank, the Account Bank or another character when one has them. Otherwise the popup names your own class or a group member nearby whose class makes the item, such as conjured water or a healthstone, or an NPC that hands it out, for example as a quest reward. With **GrindValue** installed, it also names a mob near you that drops the item with a good chance, and the chance. For an NPC or mob inside a dungeon or raid, the route leads to its entrance; raids that are not open on WoW Forever are left out.
 
 ### Settings
 

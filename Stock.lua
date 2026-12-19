@@ -3,6 +3,7 @@ local S = {}
 ns.Stock = S
 
 local IsSecret = ns.IsSecret
+local ACCOUNT = Enum.BankType.Account
 local stock, queued, bankOpen, mailOpen
 local commodity, auctions = nil, {}
 
@@ -30,14 +31,26 @@ local function ReadBags(ids)
 	return t
 end
 
+local function ReadTab(t, ids, bag)
+	for slot = 1, C_Container.GetContainerNumSlots(bag) do
+		local info = C_Container.GetContainerItemInfo(bag, slot)
+		if info and ids[info.itemID] then Add(t, info.itemID, info.stackCount) end
+	end
+end
+
 local function ReadBank(ids)
 	local t = {}
-	for bag = Enum.BagIndex.CharacterBankTab_1, Enum.BagIndex.CharacterBankTab_9 do
-		for slot = 1, C_Container.GetContainerNumSlots(bag) do
-			local info = C_Container.GetContainerItemInfo(bag, slot)
-			if info and ids[info.itemID] then Add(t, info.itemID, info.stackCount) end
-		end
-	end
+	for bag = Enum.BagIndex.CharacterBankTab_1, Enum.BagIndex.CharacterBankTab_9 do ReadTab(t, ids, bag) end
+	return t
+end
+
+-- Not while the game hides or locks it.
+local function ReadAccount(ids)
+	if not C_Bank.CanViewBank(ACCOUNT) or C_Bank.FetchBankLockedReason(ACCOUNT) ~= nil then return nil end
+	local tabs = C_Bank.FetchPurchasedBankTabData(ACCOUNT)
+	if not tabs then return nil end
+	local t = {}
+	for _, tab in ipairs(tabs) do ReadTab(t, ids, tab.ID) end
 	return t
 end
 
@@ -73,6 +86,10 @@ local function Scan()
 			stock[key], changed = t, true
 		end
 	end
+	local account = bankOpen and ReadAccount(ids)
+	if account and not Same(ns.db.accountBank, account) then
+		ns.db.accountBank, changed = account, true
+	end
 	stock.time = GetServerTime()
 	if changed then ns.Fire("YANP_STOCK_CHANGED") end
 end
@@ -96,7 +113,8 @@ ns.OnReady(function()
 	Queue()
 end)
 
-for _, ev in ipairs({ "BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED", "YANP_NEEDS_CHANGED" }) do
+for _, ev in ipairs({ "BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED", "PLAYER_ACCOUNT_BANK_TAB_SLOTS_CHANGED",
+	"YANP_NEEDS_CHANGED" }) do
 	ns.On(ev, Queue)
 end
 ns.On("BAG_UPDATE", function()
@@ -161,6 +179,11 @@ end)
 
 function S.Bank(itemID)
 	return stock and stock.bank[itemID] or 0
+end
+
+-- Shared by all characters of the account.
+function S.Account(itemID)
+	return ns.db.accountBank[itemID] or 0
 end
 
 function S.Mail(itemID)

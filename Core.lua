@@ -58,6 +58,7 @@ local DEFAULTS = {
 	profiles = {},
 	chars = {},
 	prefs = {},
+	accountBank = {},
 	learned = { vendors = {}, ah = {}, mail = {} },
 	options = {
 		triggers = { cityEnter = true, cityLeave = false, mailAltCity = true, mailAltSource = false, nearSource = false,

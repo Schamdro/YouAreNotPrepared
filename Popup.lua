@@ -1,6 +1,7 @@
 local ADDON, ns = ...
 local Popup = {}; ns.Popup = Popup
 
+local ACCOUNT = ACCOUNT_BANK_PANEL_TITLE or "Account bank"
 local L = {
 	TITLE = "You are not prepared!",
 	NOTHING = "Nothing is missing.",
@@ -10,12 +11,13 @@ local L = {
 	BUFFS = "Missing buffs (%d)",
 	NO_SOURCE = "No known source",
 	NOT_NEAR = "No nearby source",
-	KIND = { vendor = "Vendor", ah = "Auction", mail = "Mailbox", bank = "Bank", self = "Yourself", capital = "Any capital city" },
+	KIND = { vendor = "Vendor", ah = "Auction", mail = "Mailbox", bank = "Bank", account = ACCOUNT, self = "Yourself",
+		capital = "Any capital city" },
 	TIP = { vendor = "Vendor: %s", ah = "Auction house: %s", mail = "Mailbox: %s", npc = "From %s", drop = "Drops from %s",
 		class = "Made by %s" },
 	CHEAPER = { vendor = "Cheaper at a vendor: %s", ah = "Cheaper at the auction house: %s" },
 	ALWAYS = { vendor = "Always buy from vendor", ah = "Always buy auction" },
-	STOCK = { "In your mailbox: %d", "In your bank: %d", "On other characters: %d" },
+	STOCK = { "In your mailbox: %d", "In your bank: %d", "In the " .. ACCOUNT .. ": %d", "On other characters: %d" },
 	PLACES = { "bags %d", "bank %d", "mail %d" },
 	QUEST = "Quest: %s",
 	SOURCE = "Source: %s",
@@ -34,8 +36,8 @@ local L = {
 	SAMPLE_BUFF = "Sample buff %d",
 }
 
-local W, ROW_H, MAX_ROWS = 440, 20, 10
-local NAME_W, COUNT_W, STOCK_W, SRC_W = 136, 50, 62, 126
+local W, ROW_H, MAX_ROWS = 468, 20, 10
+local NAME_W, COUNT_W, STOCK_W, SRC_W = 136, 50, 90, 126
 local VOICE = { 552503, 1412178 }
 local VOICE_SECONDS = 7
 local POINTS = { TOP = true, BOTTOM = true, LEFT = true, RIGHT = true, CENTER = true, TOPLEFT = true,
@@ -44,6 +46,7 @@ local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local MARKS = {
 	"|TInterface\\Minimap\\Tracking\\Mailbox:12:12|t%d",
 	"|TInterface\\Minimap\\Tracking\\Banker:12:12|t%d",
+	"|TInterface\\Icons\\UI_Warbands:12:12:0:0:64:64:5:59:5:59|t%d",
 	"|A:socialqueuing-icon-group:12:12|a%d",
 }
 local WHITE, GREY, ORANGE = { r = 1, g = 1, b = 1 }, { r = 0.5, g = 0.5, b = 0.5 }, { r = 1, g = 0.5, b = 0.25 }
@@ -175,7 +178,7 @@ local function ItemTip(e)
 			GameTooltip:AddLine(Where(o), 1, 1, 1)
 		end
 	end
-	for i, n in ipairs({ e.mail, e.bank }) do
+	for i, n in ipairs({ e.mail, e.bank, e.account }) do
 		if n > 0 then GameTooltip:AddLine(L.STOCK[i]:format(n), 1, 1, 1) end
 	end
 	for _, a in ipairs(e.alts) do
@@ -251,7 +254,7 @@ local function InitItem(row, e)
 	row.icon:SetDesaturated(e.grey and true or false)
 	row.name:SetText(name or L.ITEM:format(e.id))
 	row.count:SetText(("%d/%d"):format(e.have or 0, e.need or 0))
-	row.stock:SetText(e.sample and "" or Counts(MARKS, " ", e.mail, e.bank, e.alt))
+	row.stock:SetText(e.sample and "" or Counts(MARKS, " ", e.mail, e.bank, e.account, e.alt))
 	local text, color = SourceText(e)
 	row.src:SetText(text)
 	local c = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
@@ -468,9 +471,9 @@ local function Entry(item, m, x, y, area)
 	local e = { id = item.id, need = item.need, have = item.have, missing = item.missing, sample = item.sample, name = item.name }
 	if e.sample then return e end
 	local St = ns.Stock
-	e.mail, e.bank, e.alts, e.alt = St.Mail(e.id), St.Bank(e.id), St.Alts(e.id), 0
+	e.mail, e.bank, e.account, e.alts, e.alt = St.Mail(e.id), St.Bank(e.id), St.Account(e.id), St.Alts(e.id), 0
 	for _, a in ipairs(e.alts) do e.alt = e.alt + a.bags + a.bank + a.mail end
-	e.buy = math.max(0, e.missing - e.mail - e.bank)
+	e.buy = math.max(0, e.missing - e.mail - e.bank - e.account)
 	e.src = ns.Sources.Best(e.id, m, x, y, area)
 	return e
 end
@@ -564,17 +567,17 @@ function Popup.Refresh()
 
 	local m, px, py = ns.Loc.Player()
 	local area = Area()
-	local entries, sum, total, priced = {}, { 0, 0, 0 }, 0, false
+	local entries, sum, total, priced = {}, { 0, 0, 0, 0 }, 0, false
 	for i, item in ipairs(items) do
 		local e = Entry(item, m, px, py, area)
 		entries[i] = e
 		if not e.sample then
-			sum[1], sum[2], sum[3] = sum[1] + e.mail, sum[2] + e.bank, sum[3] + e.alt
+			sum[1], sum[2], sum[3], sum[4] = sum[1] + e.mail, sum[2] + e.bank, sum[3] + e.account, sum[4] + e.alt
 			if e.src and e.src.price then total, priced = total + e.src.price * e.buy, true end
 		end
 	end
-	f.header.stock:SetText(Counts(MARKS, " ", sum[1], sum[2], sum[3]))
-	f.header.sum = sum[1] + sum[2] + sum[3] > 0 and sum or nil
+	f.header.stock:SetText(Counts(MARKS, " ", unpack(sum)))
+	f.header.sum = sum[1] + sum[2] + sum[3] + sum[4] > 0 and sum or nil
 	y = Section(f.items, #entries > 0, y, L.MISSING:format(#entries), function() return Rows(entries, m, px, py) end)
 	local both = #entries > 0 and #buffs > 0
 	f.sep:SetShown(both)
