@@ -44,7 +44,7 @@ end
 
 local function OnMap(m, x, y, mapID)
 	local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, m, CreateVector2D(x, y), mapID)
-	if ok and pos then return pos:GetXY() end
+	if ok and pos then return pos.x, pos.y end
 end
 
 local function InfoAt(m, x, y)
@@ -82,8 +82,7 @@ local function ReadPin()
 	if not ok or type(point) ~= "table" or (canaccesstable and not canaccesstable(point)) then return end
 	local map, pos = Plain(point.uiMapID), point.position
 	if not map or not pos then return end
-	local x, y = pos:GetXY()
-	x, y = Plain(x), Plain(y)
+	local x, y = Plain(pos.x), Plain(pos.y)
 	if x and y then return map, x, y end
 end
 
