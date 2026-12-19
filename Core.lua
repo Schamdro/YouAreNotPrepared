@@ -59,8 +59,9 @@ local DEFAULTS = {
 	chars = {},
 	learned = { vendors = {}, ah = {}, mail = {} },
 	options = {
-		triggers = { cityEnter = true, cityLeave = false, mailAltCity = true, mailAltSource = false, nearSource = false },
-		range = 30, hideInCombat = false, sound = true, locked = true,
+		triggers = { cityEnter = true, cityLeave = false, mailAltCity = true, mailAltSource = false, nearSource = false,
+			flightMaster = true, leaveVendor = true, teleport = true },
+		range = 30, flightRange = 100, leaveRange = 50, hideInCombat = false, sound = true, locked = true,
 		merge = "stack",
 		priceSource = "auto",
 		minimap = { show = true, angle = 225 },
@@ -99,6 +100,8 @@ local function InitDB()
 	o.merge = OneOf(o.merge, d.merge, "stack", "highest")
 	o.priceSource = OneOf(o.priceSource, d.priceSource, "auto", "tsm", "auctionator", "fojji")
 	o.range = InRange(o.range, 10, 100, d.range)
+	o.flightRange = InRange(o.flightRange, 20, 300, d.flightRange)
+	o.leaveRange = InRange(o.leaveRange, 10, 200, d.leaveRange)
 	o.popup.scale = InRange(o.popup.scale, 0.5, 2, d.popup.scale)
 	o.minimap.angle = InRange(o.minimap.angle, -1e6, 1e6, d.minimap.angle)
 	db.nextId = InRange(math.floor(db.nextId), 1, 1e9, 1)

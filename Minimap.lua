@@ -16,8 +16,8 @@ local T = {
 	ACTIVE_MODES = "Modes: %s",
 	MISSING = "Missing items: %d",
 	NOTHING = "Nothing is missing.",
-	HINT_LEFT = "Left-click: menu",
-	HINT_RIGHT = "Right-click: profile editor",
+	HINT_LEFT = "Left-click: profile editor",
+	HINT_RIGHT = "Right-click: menu",
 }
 
 local BUTTON_NAME = "YouAreNotPreparedMinimapButton"
@@ -129,9 +129,9 @@ end
 local function OnClick(self, mouseButton)
 	GameTooltip:Hide()
 	if mouseButton == "RightButton" then
-		ns.Editor.Open()
-	else
 		MenuUtil.CreateContextMenu(self, Menu)
+	else
+		ns.Editor.Open()
 	end
 end
 

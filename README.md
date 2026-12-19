@@ -4,7 +4,7 @@ An addon for **WoW Forever** (Interface 16001). You keep profiles of the items y
 
 ## How to use it
 
-- **Minimap button:** left-click opens a menu with your modes, "Show missing items", "Clear waypoints" while a route runs, the profile editor, test mode and the settings. Right-click opens the profile editor. Drag the button to move it around the minimap.
+- **Minimap button:** right-click opens a menu with your modes, "Show missing items", "Clear waypoints" while a route runs, the profile editor, test mode and the settings. Left-click opens the profile editor. Drag the button to move it around the minimap.
 - **Slash commands:** `/yanp` opens or closes the profile editor, `/yanp show` shows the missing items, `/yanp test` starts or ends test mode, `/yanp settings` opens the settings, `/yanp clear` clears the waypoints.
 
 ### Profiles
@@ -25,6 +25,11 @@ The popup appears when one of these starts, and not again while it lasts:
 - Coming near a mailbox while another of your characters is in a capital city (on by default).
 - Coming near a mailbox while another of your characters is near a mailbox and a source of a missing item (off by default).
 - Coming near a vendor or auction house that sells a missing item (off by default).
+- Opening a flight master's map when a vendor or auction house near it sells a missing item (on by default). Vendors and auction houses within the "Flight master range" setting count, 100 yards by default, and in a capital city the whole city.
+- Moving away from a vendor that sells a missing item, farther than the "Leaving distance" setting, 50 yards by default (on by default). Not while on a flight path or dead.
+- About to teleport away while within the leaving distance of a vendor that sells a missing item (on by default): starting a teleport, portal or hearthstone cast, using a teleport item, getting a summon, or pointing the mouse at a portal or teleport device. Walk-in portals, instance entrances and teleports offered by NPCs give no warning.
+
+For the flight master, the vendor you leave and teleports, the items sold there come first in the list.
 
 "Near" means within the "Nearby range" setting, 30 yards by default. Nothing missing means no popup, and nothing triggers inside instances. Other characters count with the place where you last played them, and only characters of the same faction count.
 
@@ -50,7 +55,7 @@ The shipped data holds the vendors, auctioneers and mailboxes of Eastern Kingdom
 
 ### Settings
 
-In the game's settings under AddOns, "You Are Not Prepared": the triggers and the nearby range, "Hide in combat", "Play sound", "Lock popup", "Popup scale", test mode, how items in several lists count, the price source and "Show minimap button". In test mode the popup shows and can be dragged; "Lock" ends test mode.
+In the game's settings under AddOns, "You Are Not Prepared": the triggers, the nearby range, the flight master range, the leaving distance, "Hide in combat", "Play sound", "Lock popup", "Popup scale", test mode, how items in several lists count, the price source and "Show minimap button". In test mode the popup shows and can be dragged; "Lock" ends test mode.
 
 ## Data source and licence
 

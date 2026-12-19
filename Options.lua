@@ -10,8 +10,17 @@ local T = {
 	MAIL_ALT_CITY = "Near a mailbox while another character is in a capital city",
 	MAIL_ALT_SOURCE = "Near a mailbox while another character is near a source and a mailbox",
 	NEAR_SOURCE = "Near a vendor or auction house that sells missing items",
+	FLIGHT = "Talking to a flight master near a vendor or auction house that sells missing items",
+	FLIGHT_TT = "In a capital city the whole city counts, as well as the flight master range.",
+	LEAVE = "Moving away from a vendor that sells missing items",
+	TELEPORT = "About to teleport away from a vendor that sells missing items",
+	TELEPORT_TT = "Within the leaving distance of the vendor. Casting a teleport, portal or hearthstone, using a teleport item, getting a summon, or pointing at a portal or teleport device. Walk-in portals and teleports from NPCs give no warning.",
 	RANGE = "Nearby range",
 	RANGE_TT = "How close a vendor, auction house or mailbox must be to count as nearby.",
+	FLIGHT_RANGE = "Flight master range",
+	FLIGHT_RANGE_TT = "How close a vendor or auction house must be to the flight master.",
+	LEAVE_RANGE = "Leaving distance",
+	LEAVE_RANGE_TT = "How far you must move away from a vendor that sells missing items before the popup appears.",
 	YARDS = "%d yd",
 	SEC_POPUP = "Popup",
 	HIDE_COMBAT = "Hide in combat",
@@ -117,8 +126,19 @@ local function Register()
 	TryControl(Checkbox, tr, "mailAltCity", "triggers.mailAltCity", T.MAIL_ALT_CITY, dt.mailAltCity)
 	TryControl(Checkbox, tr, "mailAltSource", "triggers.mailAltSource", T.MAIL_ALT_SOURCE, dt.mailAltSource)
 	TryControl(Checkbox, tr, "nearSource", "triggers.nearSource", T.NEAR_SOURCE, dt.nearSource)
+	TryControl(Checkbox, tr, "flightMaster", "triggers.flightMaster", T.FLIGHT, dt.flightMaster, T.FLIGHT_TT)
+	TryControl(Checkbox, tr, "leaveVendor", "triggers.leaveVendor", T.LEAVE, dt.leaveVendor)
+	TryControl(Checkbox, tr, "teleport", "triggers.teleport", T.TELEPORT, dt.teleport, T.TELEPORT_TT)
 	TryControl(function()
 		Slider(Add(o, "range", "range", Settings.VarType.Number, T.RANGE, d.range), 10, 100, 5, T.YARDS, T.RANGE_TT)
+	end)
+	TryControl(function()
+		Slider(Add(o, "flightRange", "flightRange", Settings.VarType.Number, T.FLIGHT_RANGE, d.flightRange),
+			20, 300, 10, T.YARDS, T.FLIGHT_RANGE_TT)
+	end)
+	TryControl(function()
+		Slider(Add(o, "leaveRange", "leaveRange", Settings.VarType.Number, T.LEAVE_RANGE, d.leaveRange),
+			10, 200, 5, T.YARDS, T.LEAVE_RANGE_TT)
 	end)
 
 	TryControl(Header, T.SEC_POPUP)

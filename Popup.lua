@@ -308,19 +308,24 @@ end
 
 local function Rows(list)
 	local m, x, y = ns.Loc.Player()
-	local near, far = {}, {}
-	local split = reason == "nearSource" and m
+	local first, near, far = {}, {}, {}
+	local set = info and info.near
+	local split = (set or reason == "nearSource") and m
 	for _, item in ipairs(list) do
 		local e = { id = item.id, need = item.need, have = item.have, missing = item.missing,
 			sample = item.sample, name = item.name }
 		if not e.sample then e.src = ns.Sources.Best(e.id, m, x, y) end
-		if split and not e.sample and not ns.Sources.HasNearby(e.id, m, x, y, Opt().range) then
+		if set and set[e.id] then
+			first[#first + 1] = e
+		elseif split and not e.sample and not ns.Sources.HasNearby(e.id, m, x, y, Opt().range) then
 			e.grey = true
 			far[#far + 1] = e
 		else
 			near[#near + 1] = e
 		end
 	end
+	for _, e in ipairs(near) do first[#first + 1] = e end
+	near = first
 	if #far > 0 then
 		near[#near + 1] = { sub = true, text = L.NOT_NEAR }
 		for _, e in ipairs(far) do near[#near + 1] = e end
@@ -341,6 +346,8 @@ function Popup.Refresh()
 		text = L.ALT_CITY:format(info.alt, info.city)
 	elseif reason == "mailAltSource" and info and info.alt then
 		text = L.ALT_SOURCE:format(info.alt)
+	elseif info and info.context then
+		text = info.context
 	end
 	f.context:SetText(text or "")
 	f.context:SetShown(text ~= nil)

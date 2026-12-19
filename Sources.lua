@@ -235,11 +235,32 @@ function S.HasNearby(itemID, map, x, y, range)
 	return AuctionPrice(itemID) ~= nil and S.Near("ah", map, x, y, range)[1] ~= nil
 end
 
+local function InMap(p, map, uiMapID)
+	if p.map ~= map then return false end
+	local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, map, CreateVector2D(p.x, p.y), uiMapID)
+	if not ok or type(pos) ~= "table" then return false end
+	local x, y = pos.x, pos.y
+	return type(x) == "number" and type(y) == "number" and x > 0 and x < 1 and y > 0 and y < 1
+end
+
+-- A vendor or, with an auction price, an auction house inside the zone map uiMapID.
+function S.HasInMap(itemID, map, uiMapID)
+	for _, p in ipairs(S.VendorsFor(itemID)) do
+		if InMap(p, map, uiMapID) then return true end
+	end
+	if not AuctionPrice(itemID) then return false end
+	for _, p in ipairs(AllPoints("ah")) do
+		if InMap(p, map, uiMapID) then return true end
+	end
+	return false
+end
+
 local function NpcID()
 	local g = plain(UnitGUID("npc"), "string")
 	local kind, id = g and g:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)")
 	if kind == "Creature" or kind == "Vehicle" then return tonumber(id) end
 end
+S.NpcID = NpcID
 
 local function NpcName()
 	return plain(UnitName("npc"), "string")

@@ -6,6 +6,8 @@ local T = {
 	TITLE = "You Are Not Prepared",
 	PROFILES = "Profiles",
 	NEW = "New",
+	NEW_PROFILE = "New profile",
+	CREATE = "Create",
 	RENAME = "Rename",
 	COPY = "Copy",
 	DELETE = "Delete",
@@ -30,6 +32,7 @@ local T = {
 }
 
 local FRAME_NAME = "YouAreNotPreparedEditor"
+local NEW_NAME = "YouAreNotPreparedNewProfile"
 local W, H = 640, 480
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local HIGHLIGHT = "Interface\\QuestFrame\\UI-QuestTitleHighlight"
@@ -417,6 +420,45 @@ local function ModeName(pid, mid)
 	return ""
 end
 
+local function NewDialog()
+	local d = CreateFrame("Frame", NEW_NAME, f)
+	d:SetFrameStrata("FULLSCREEN_DIALOG")
+	d:SetSize(320, 120)
+	d:SetPoint("CENTER")
+	d:EnableMouse(true)
+	d:Hide()
+	CreateFrame("Frame", nil, d, "DialogBorderDarkTemplate")
+	Font(d, "GameFontHighlight", T.NEW_PROFILE):SetPoint("TOP", 0, -20)
+
+	local box = EditBox(d, 260)
+	box:SetPoint("TOP", 0, -44)
+	local create = Button(d, T.CREATE, 130)
+	create:SetPoint("BOTTOMLEFT", 25, 20)
+	create:SetEnabled(false)
+	local cancel = Button(d, CANCEL, 130)
+	cancel:SetPoint("BOTTOMRIGHT", -25, 20)
+
+	local function Close() d:Hide() end
+	local function Accept()
+		local name = strtrim(box:GetText())
+		if name == "" then return end
+		d:Hide()
+		Editor.Select(ns.Profiles.Create(name))
+	end
+	create:SetScript("OnClick", Accept)
+	cancel:SetScript("OnClick", Close)
+	box:SetScript("OnEnterPressed", Accept)
+	box:SetScript("OnEscapePressed", Close)
+	box:SetScript("OnTextChanged", function(self) create:SetEnabled(strtrim(self:GetText()) ~= "") end)
+	d:SetScript("OnShow", function()
+		box:SetText("")
+		box:SetFocus()
+	end)
+	f:HookScript("OnHide", Close)
+	tinsert(UISpecialFrames, NEW_NAME)
+	return d
+end
+
 local function BuildLeft()
 	local title = Font(f, "GameFontNormal", T.PROFILES)
 	title:SetPoint("TOPLEFT", 16, -34)
@@ -429,11 +471,10 @@ local function BuildLeft()
 	f.profileName = NameBox(f, 186)
 	f.profileName:SetPoint("BOTTOMLEFT", 18, 60)
 
+	local dialog = NewDialog()
 	local new = Button(f, T.NEW, 98)
 	new:SetPoint("BOTTOMLEFT", 10, 32)
-	new:SetScript("OnClick", function()
-		Ask(f.profileName, "", function(name) Editor.Select(ns.Profiles.Create(name)) end)
-	end)
+	new:SetScript("OnClick", function() dialog:Show() end)
 
 	f.rename = Button(f, T.RENAME, 98)
 	f.rename:SetPoint("LEFT", new, "RIGHT", 4, 0)
