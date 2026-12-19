@@ -45,6 +45,12 @@ function Loc.CityName(id)
 	return type(info) == "table" and plain(info.name, "string") or nil
 end
 
+function Loc.CapitalByName(name)
+	for id in pairs(CAPITALS[ns.faction] or {}) do
+		if Loc.CityName(id) == name then return id end
+	end
+end
+
 local function NearMailAt(m, x, y, range)
 	return m ~= nil and ns.Sources.Near("mail", m, x, y, range)[1] ~= nil
 end

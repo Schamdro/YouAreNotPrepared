@@ -8,17 +8,29 @@ local L = {
 	LEAVE_TWO = "%s and one more vendor sell missing items.",
 	LEAVE_MORE = "%s and %d more vendors sell missing items.",
 	A_VENDOR = "A vendor",
+	IN = "%s: you are in %s.",
+	LEFT = "%s: you left %s.",
+	MEMBER = "%s: %s is in %s.",
+	SOMEONE = "a group member",
+	GROUP = "%s: you are in a group.",
+	RAID_GROUP = "%s: you are in a raid group.",
+	RAID = "%s: you are in a raid.",
+	READY = "%s: a ready check started.",
+	START = "%s starts now.",
 }
 
+local SAY = { group = L.GROUP, raidGroup = L.RAID_GROUP, raid = L.RAID, ready = L.READY, start = L.START }
 local ORDER = { "cityEnter", "cityLeave", "mailAltCity", "mailAltSource", "nearSource" }
 local PROXIMITY = { "mailAltCity", "mailAltSource", "nearSource", "leaveVendor" }
+local STATES = { "area", "member", "group", "raidGroup", "raid" }
 -- Vesprystus in Rut'theran Village flies to Darnassus.
 local GATES = { [3838] = 1457 }
-local MARGIN, VISIT = 5, 30
+local MARGIN, VISIT, MEMBER_TICK = 5, 30, 2
+local EMPTY = {}
 
 local state, around = {}, {}
-local ready, silent, token = false, false, 0
-local ticker, queued, hidden, last, sellers, visit, watch
+local ready, silent, fresh, token = false, false, false, 0
+local ticker, memberTicker, queued, hidden, last, sellers, visit, watch, snap, pending, Check
 
 local function Opt() return ns.db.options end
 
@@ -31,6 +43,10 @@ local function MissingIDs()
 	local ids = {}
 	for i, e in ipairs(ns.Profiles.Missing()) do ids[i] = e.id end
 	return ids
+end
+
+local function Anything()
+	return #ns.Profiles.Missing() > 0 or #ns.Buffs.Missing() > 0
 end
 
 local function NearSource(ids, m, x, y)
@@ -50,9 +66,165 @@ local function Show(reason, info)
 end
 
 function T.Fire(reason, info)
-	if not ready or #ns.Profiles.Missing() == 0 then return false end
+	if not ready or not Anything() then return false end
 	Show(reason, info)
 	return true
+end
+
+local function Flag(v)
+	return not ns.IsSecret(v) and v == true
+end
+
+local function InRaidInstance()
+	local inside, kind = IsInInstance()
+	return Flag(inside) and not ns.IsSecret(kind) and kind == "raid"
+end
+
+local function Members()
+	local out, n = {}, GetNumGroupMembers()
+	if ns.IsSecret(n) or type(n) ~= "number" then return out end
+	local raid = Flag(IsInRaid())
+	for i = 1, raid and n or n - 1 do
+		local unit = (raid and "raid" or "party") .. i
+		local me = UnitIsUnit(unit, "player")
+		if not ns.IsSecret(me) and not me then
+			local zone, sub = ns.Area.Unit(unit)
+			if zone then out[#out + 1] = { unit = unit, zone = zone, sub = sub } end
+		end
+	end
+	return out
+end
+
+local function Snapshot(withMembers)
+	local zone, sub = ns.Area.Player()
+	return { zone = zone, sub = sub, group = Flag(IsInGroup()), raidGroup = Flag(IsInRaid()), raid = InRaidInstance(),
+		members = withMembers and Members() or nil }
+end
+
+-- The place name when the option matches: the sub area if some are left out, else the main area.
+local function At(opt, zone, sub)
+	if not (zone and ns.Area.Match(opt, zone, sub)) then return false end
+	return strtrim(opt.off and next(opt.off) and sub ~= "" and sub or zone)
+end
+
+local function States(t, s)
+	local cur = {
+		area = t.area and At(t.area, s.zone, s.sub),
+		leave = t.leave and At(t.leave, s.zone, s.sub),
+		group = t.group and s.group,
+		raidGroup = t.raidGroup and s.raidGroup,
+		raid = t.raid and s.raid,
+	}
+	if t.member and s.members then
+		cur.member = false
+		for _, m in ipairs(s.members) do
+			local place = At(t.member, m.zone, m.sub)
+			if place then
+				cur.member, cur.unit = place, m.unit
+				break
+			end
+		end
+	end
+	return cur
+end
+
+local function Prev(t, cur)
+	if not snap then return fresh and EMPTY or cur end
+	local prev = States(t, snap)
+	if not snap.members then prev.member = cur.member end
+	return prev
+end
+
+-- The state or event that warns for this list, or nil.
+local function Hit(t, prev, cur, event)
+	local happened = prev.leave and not cur.leave and "leave" or event and t[event] and event
+	if t.any then
+		for _, k in ipairs(STATES) do
+			if cur[k] and not prev[k] then return k end
+		end
+		return happened
+	end
+	local rose
+	for _, k in ipairs(STATES) do
+		if t[k] then
+			if not cur[k] then return end
+			if not prev[k] then rose = rose or k end
+		end
+	end
+	if t.leave or t.ready or t.start then return happened end
+	return rose
+end
+
+local function ListMissing(list)
+	for _, e in ipairs(ns.Profiles.Missing()) do
+		if list.items[e.id] then return true end
+	end
+	for _, b in ipairs(ns.Buffs.Missing()) do
+		if list.buffs[b.key] then return true end
+	end
+	return false
+end
+
+local function Name(unit)
+	local name = UnitName(unit)
+	if ns.IsSecret(name) or type(name) ~= "string" or name == "" then return L.SOMEONE end
+	return name
+end
+
+local function Info(l, what, prev, cur, s)
+	local name = l.name
+	if what == "area" then return { context = L.IN:format(name, cur.area) } end
+	if what == "leave" then
+		return { context = L.LEFT:format(name, prev.leave), area = ns.Loc.CapitalByName(l.list.trig.leave.zone) }
+	end
+	if what == "member" then return { context = L.MEMBER:format(name, Name(cur.unit), cur.member) } end
+	if what == "raid" and s.zone then return { context = L.IN:format(name, strtrim(s.zone)) } end
+	return { context = SAY[what]:format(name) }
+end
+
+local function WatchMembers(on)
+	if on and not memberTicker then
+		memberTicker = C_Timer.NewTicker(MEMBER_TICK, function() Check() end)
+	elseif not on and memberTicker then
+		memberTicker:Cancel()
+		memberTicker = nil
+	end
+end
+
+-- Popup info for the first counting list whose options warn now, or nil.
+local function Lists(event, key)
+	local lists, need = ns.Profiles.ActiveLists(), false
+	for _, l in ipairs(lists) do
+		if l.list.trig and l.list.trig.member then need = true end
+	end
+	WatchMembers(need)
+	local now, found = Snapshot(need), nil
+	for _, l in ipairs(lists) do
+		local t = l.list.trig
+		if t and not found then
+			local cur = States(t, now)
+			local prev = Prev(t, cur)
+			local what = Hit(t, prev, cur, (event == "ready" or key == (l.mid or l.pid)) and event)
+			if what and ListMissing(l.list) then found = Info(l, what, prev, cur, now) end
+		end
+	end
+	snap, fresh = now, false
+	return found
+end
+
+function Check(event, key)
+	if not ready then return end
+	local hit = Lists(event, key)
+	if hit then T.Fire("list", hit) end
+end
+
+local function Soon()
+	if pending or not ready then return end
+	pending = true
+	C_Timer.After(0, function()
+		pending = false
+		Check()
+	end)
 end
 
 -- [npc] = { [itemID] = true } for usable vendors that sell missing items.
@@ -115,28 +287,35 @@ end
 
 function T.Evaluate()
 	if not ready then return end
+	local hit = Lists()
 	local m, x, y = ns.Loc.Player()
-	if not m then around = {}; return end
+	if not m then
+		around = {}
+		if hit then T.Fire("list", hit) end
+		return
+	end
 	local trig, range = Opt().triggers, Opt().range
 	local ids = MissingIDs()
 	local left
 	if trig.leaveVendor then left = LeftVendors(m, x, y) else around = {} end
-	local city = ns.Loc.Capital()
 	local now = {
-		inCapital = city ~= nil,
+		city = ns.Loc.Capital(),
 		nearMail = ns.Loc.NearMail(range),
 		nearSource = trig.nearSource and #ids > 0 and NearSource(ids, m, x, y) or false,
 	}
 	local old = state
 	state = now
-	if silent then silent = false; return end
-	if #ids == 0 then return end
+	if silent or hit then
+		silent = false
+		if hit then T.Fire("list", hit) end
+		return
+	end
 	local rose = function(k) return now[k] and not old[k] end
 	local fire = {
-		cityEnter = rose("inCapital"),
-		cityLeave = old.inCapital and not now.inCapital,
-		mailAltCity = rose("nearMail"),
-		mailAltSource = rose("nearMail"),
+		cityEnter = rose("city"),
+		cityLeave = old.city and not now.city,
+		mailAltCity = #ids > 0 and rose("nearMail"),
+		mailAltSource = #ids > 0 and rose("nearMail"),
 		nearSource = rose("nearSource"),
 	}
 	for _, k in ipairs(ORDER) do
@@ -147,8 +326,10 @@ function T.Evaluate()
 			elseif k == "mailAltSource" then
 				local a = ns.Loc.AltsNearSourceAndMail(ids, range)[1]
 				if a then return Show(k, { alt = a.name }) end
-			else
+			elseif k == "nearSource" then
 				return Show(k)
+			else
+				return T.Fire(k, { area = now.city or old.city })
 			end
 		end
 	end
@@ -199,19 +380,24 @@ ns.On("TAXIMAP_OPENED", function()
 	end
 	if not any then return end
 	local name = city and ns.Loc.CityName(city)
-	T.Fire("flightMaster", { near = near, context = name and L.FLIGHT_CITY:format(name) or L.FLIGHT_NEAR })
+	T.Fire("flightMaster", { near = near, context = name and L.FLIGHT_CITY:format(name) or L.FLIGHT_NEAR, area = city })
 end)
 
 for _, ev in ipairs({ "YANP_NEEDS_CHANGED", "YANP_SOURCES_CHANGED", "UPDATE_FACTION" }) do
 	ns.On(ev, function() sellers = nil end)
 end
 
+ns.On("YANP_NEEDS_CHANGED", Soon)
+ns.On("GROUP_ROSTER_UPDATE", Soon)
+ns.On("READY_CHECK", function() Check("ready") end)
+ns.On("YANP_LIST_STARTED", function(_, pid, mid) Check("start", mid or pid) end)
+
 ns.On("PLAYER_ENTERING_WORLD", function(_, isLogin, isReload)
 	ready = false
 	around = {}
 	EndVisit()
 	if isReload then silent = true end
-	if isLogin then state = {} end
+	if isLogin then state, snap, fresh = {}, nil, true end
 	token = token + 1
 	local mine = token
 	C_Timer.After(3, function()
@@ -243,7 +429,7 @@ end)
 ns.On("PLAYER_REGEN_ENABLED", function()
 	local show = queued or hidden
 	queued, hidden = nil, nil
-	if show and #ns.Profiles.Missing() > 0 then
+	if show and Anything() then
 		ns.Popup.Show(show.reason, show.info)
 	end
 end)

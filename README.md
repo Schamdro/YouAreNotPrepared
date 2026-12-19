@@ -1,6 +1,6 @@
 # You Are Not Prepared
 
-An addon for **WoW Forever** (Interface 16001). You keep profiles of the items you want in your bags, with a count for each. When something is missing at the right moment, a popup says "You are not prepared!" with Illidan's voice line, lists what is missing and can set waypoints to the cheapest place to get it.
+An addon for **WoW Forever** (Interface 16001). You keep profiles of the items you want in your bags, with a count for each, and of the buffs you want to have. When something is missing at the right moment, a popup says "You are not prepared!" with Illidan's voice line, lists what is missing with the total cost and can set waypoints to the cheapest place to get it.
 
 ## How to use it
 
@@ -11,10 +11,22 @@ An addon for **WoW Forever** (Interface 16001). You keep profiles of the items y
 
 The profile editor creates, renames, copies and deletes profiles. Delete needs a second click.
 
-- **Items:** choose "Base items" in the List dropdown and add items by item id, by shift-clicking an item, or by dragging it from your bags onto the list. Then set the count you want in your bags. Only your bags count, not the bank.
-- **Use on:** choose a character and tick "All specs", "Primary" or "Secondary". A character uses its "All specs" profile plus the profile of its current spec. The line "Also used by" shows the other characters that use the selected profile.
-- **Modes:** a mode is an extra item list inside a profile. Create modes in the editor, then turn them on or off for the current character in the Modes submenu of the minimap menu. The items of active modes count together with the profile's base items.
-- **Items in several lists:** when an item is in more than one active list, its counts add up. With the setting "Take the highest", the highest count wins instead.
+- **Use on:** choose a character and tick "Primary", "Secondary" or both under "Active with talents". A character uses every profile that is ticked for its current talents. The line "Also used by" shows the other characters that use the selected profile.
+- **Lists:** each profile has a base list and can have modes. Choose one in the List dropdown; the tabs Items, Buffs, Schedule and Triggers show that list.
+- **Items:** add items by item id, by shift-clicking an item, or by dragging it from your bags onto the list. Then set the count you want in your bags. Only your bags count; the popup shows what is in your bank, your mailbox and on your other characters.
+- **Buffs:** "Add buff" offers the world buffs, the buffs of each class and the buffs you have right now. Each buff has a minimum in minutes: with less time left it counts as missing. 0 means any time left.
+- **Schedule:** with "Timeframe" ticked, the list counts only within that time, every week on the ticked days or once on a date, by your computer's clock. Below, tick the raids the list prepares you for (see Raids).
+- **Triggers:** extra moments when this list warns (see List triggers).
+- **Modes:** a mode is an extra list inside a profile. Create modes in the editor, then turn them on or off for the current character in the Modes submenu of the minimap menu. The items and buffs of active modes count together with the base list. A mode with a timeframe counts only while it is turned on and inside its timeframe.
+- **Items in several lists:** when an item is in more than one active list, its counts add up. With the setting "Take the highest", the highest count wins instead. For a buff in several lists, the highest minimum counts.
+
+### Buffs
+
+A listed buff that you do not have, or that has less time left than its minimum, shows in the popup under "Missing buffs" with where to get it:
+
+- Buffs of your own class: "Yourself".
+- Buffs of other classes: only while a group member who can cast the buff is within the nearby range, with that member's name. In a raid, auras, totems and other buffs that reach only the caster's group count only from members of your own group. With "Show class buffs in capital cities" they also show while you are in a capital city, and with "Always show class buffs" always.
+- World buffs: the place where you get them. They are left out inside raid instances.
 
 ### When the popup appears
 
@@ -28,16 +40,36 @@ The popup appears when one of these starts, and not again while it lasts:
 - Opening a flight master's map when a vendor or auction house near it sells a missing item (on by default). Vendors and auction houses within the "Flight master range" setting count, 100 yards by default, and in a capital city the whole city.
 - Moving away from a vendor that sells a missing item, farther than the "Leaving distance" setting, 50 yards by default (on by default). Not while on a flight path or dead.
 - About to teleport away while within the leaving distance of a vendor that sells a missing item (on by default): starting a teleport, portal or hearthstone cast, using a teleport item, getting a summon, or pointing the mouse at a portal or teleport device. Walk-in portals, instance entrances and teleports offered by NPCs give no warning.
+- A group member who can give you a missing class buff, or an item their class makes, comes within the nearby range (on by default).
+- One of the list triggers below.
 
 For the flight master, the vendor you leave and teleports, the items sold there come first in the list.
 
-"Near" means within the "Nearby range" setting, 30 yards by default. Nothing missing means no popup, and nothing triggers inside instances. Other characters count with the place where you last played them, and only characters of the same faction count.
+"Near" means within the "Nearby range" setting, 30 yards by default. Nothing missing means no popup; missing buffs count as missing too. Inside instances only the class buff trigger and the list triggers work. Other characters count with the place where you last played them, and only characters of the same faction count.
+
+### List triggers
+
+In the Triggers tab you can tick when a list warns: "In area" and "Leaving area" with a zone or instance and its sub areas, "Group member in area", "In a group", "In a raid group", "In a raid instance", "Ready check" and "Timeframe starts". "Warn when" sets whether all ticked options must hold or any one of them is enough. The popup then shows everything that is missing, with a line that names the list and the reason. A group member's sub area comes from their position, which the game gives only outside instances.
 
 ### The popup
 
-The list of missing items starts collapsed; click its header to open it. Each row shows what you have and need and where to get the rest: "Vendor" or "Auction" with the price for the missing amount, or "No known source". Hover a row to see the item and the place; shift-click links the item.
+The popup has a section for missing items and one for missing buffs; click a header to open it. Each item row shows what you have and need and where to get the rest: "Vendor" or "Auction" with the price for the missing amount, your mailbox, your bank or another character that has it, the class that makes it, an NPC that hands it out, a mob that drops it, or "No known source". Items in your mailbox count as missing until you take them out; the rows and the header show how many are in your mailbox, your bank and on your other characters. "Total cost" adds up the prices of what you still have to buy, without what is in your bank and mailbox. Each buff row shows the time left, the minimum and where to get the buff. Hover a row to see the item and the place; shift-click links the item.
 
-"Set waypoints" starts a route to the cheapest source of each missing item, one stop at a time, nearest first. The current stop gets the game's map pin and a marker on screen that shows what to buy there. The route moves on when you reach the stop, open that vendor or auction house, or no longer miss its items. Sources on another continent are left out with a chat line. When the route ends, your own earlier map pin comes back. A reload or logout ends the route the same way. The map pin is never changed in combat or while the world map is open; the addon waits until both are over.
+A vendor or auction house in the capital city you are in, otherwise in your zone, comes first. When the other one is cheaper, the row is orange; click it and tick "Always buy from vendor" or "Always buy auction" to use that one for the item from now on.
+
+"Set waypoints" starts a route to the source of each missing item, one stop at a time, nearest first; items in your mailbox add a stop at the nearest mailbox. The current stop gets the game's map pin and a marker on screen that shows what to get there. The route moves on when you reach the stop, open that vendor, auction house or mailbox, or no longer miss its items. Sources on another continent are left out with a chat line. When the route ends, your own earlier map pin comes back. A reload or logout ends the route the same way. The map pin is never changed in combat or while the world map is open; the addon waits until both are over.
+
+### Bank, mailbox and other characters
+
+The addon reads your bank and your mailbox when you open them and remembers, for each character, how many of your listed items are in its bags, bank and mailbox. Auctions you buy out count as in the mailbox right away. Other characters count only when they are of the same faction.
+
+### Buying
+
+Near a vendor that sells missing items, a small window lists what to buy there with the cost and the total. Talk to the vendor and "Buy all" buys it, one purchase after another, until you click "Stop" or your money or bag space runs out. Near an auctioneer or at the auction house, a window lists the missing items the popup gets from the auction house, with the total. At the auction house it searches each item, and each click on "Buy all" buys the next one at the current price. An auction that costs more than the price from your price source by more than the "Price warning" setting, 20% by default, is marked and left out of "Buy all"; its own Buy button buys it. What is in your bank or mailbox is left out of both windows, and auctions you buy show as "In the mail".
+
+### Raids
+
+At login on a max-level character, a window lists the raids that no list of this character is set up for this week: Onyxia's Lair, Hyjal Summit, The Barrow Deeps and any other raid you are saved to. A list counts for a raid when the raid is ticked in its Schedule tab and its timeframe, if it has one, falls in this raid week. Each row has a Mute menu: until tomorrow, until the weekly reset, or until you turn the raid on again in the settings. "Open Profile" opens the profile editor. "Never show this again" turns the warning off; the settings turn it back on.
 
 ### Sources and prices
 
@@ -53,10 +85,12 @@ Without any of them, only vendors are used.
 
 The shipped data holds the vendors, auctioneers and mailboxes of Eastern Kingdoms and Kalimdor. The addon also learns the vendors (with their items and prices), auctioneers and mailboxes you visit. What it learns is shared by all characters of your account and replaces the shipped data of that vendor or auctioneer.
 
+Items that no vendor or auction house offers come from your mailbox, your bank or another character when one has them. Otherwise the popup names your own class or a group member nearby whose class makes the item, such as conjured water or a healthstone, or an NPC that hands it out, for example as a quest reward. With **GrindValue** installed, it also names a mob near you that drops the item with a good chance, and the chance. For an NPC or mob inside a dungeon or raid, the route leads to its entrance.
+
 ### Settings
 
-In the game's settings under AddOns, "You Are Not Prepared": the triggers, the nearby range, the flight master range, the leaving distance, "Hide in combat", "Play sound", "Lock popup", "Popup scale", test mode, how items in several lists count, the price source and "Show minimap button". In test mode the popup shows and can be dragged; "Lock" ends test mode.
+In the game's settings under AddOns, "You Are Not Prepared": the triggers, the nearby range, the flight master range, the leaving distance, "Hide in combat", "Play sound", "Lock popup", "Popup scale", test mode, how items in several lists count, "Show class buffs in capital cities", "Always show class buffs", the price source, the vendor and auction house lists with the price warning, the raid warning with one check box per raid, and "Show minimap button". In test mode the popup shows and can be dragged; "Lock" ends test mode.
 
 ## Data source and licence
 
-The vendor, auctioneer and mailbox data in `Data.lua` are generated from the open **VMaNGOS** world database (Vanilla 1.12, patch 10), https://github.com/vmangos/core, which is licensed under the GNU General Public License version 2. You Are Not Prepared is therefore distributed under the **GPL-2.0** as well; see `LICENSE`. `Data.lua` is a generated file and should not be edited by hand.
+The vendor, auctioneer and mailbox data in `Data.lua` and the NPC data in `NpcData.lua` are generated from the open **VMaNGOS** world database (Vanilla 1.12, patch 10), https://github.com/vmangos/core, which is licensed under the GNU General Public License version 2. You Are Not Prepared is therefore distributed under the **GPL-2.0** as well; see `LICENSE`. `Data.lua` and `NpcData.lua` are generated files and should not be edited by hand.

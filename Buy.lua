@@ -1,0 +1,947 @@
+local ADDON, ns = ...
+local B = {}; ns.Buy = B
+
+local L = {
+	VENDOR = "Buy from %s",
+	VENDORS = "Buy from vendors nearby",
+	THIS_VENDOR = "Buy from this vendor",
+	AUCTION = "Buy at the auction house",
+	BUY_ALL = "Buy all",
+	BUY_ALL_N = "Buy all (%d)",
+	STOP = "Stop",
+	BUY = "Buy",
+	TOTAL = "Total: %s",
+	TOTAL_PART = "Total: %s (%d unpriced)",
+	TALK = "Talk to the vendor to buy.",
+	OPEN_AH = "Open the auction house to buy.",
+	PER_CLICK = "Each click buys the next item. Marked items need their own Buy button.",
+	SEARCHING = "Searching",
+	BUYING = "Buying",
+	NONE = "None listed",
+	NO_ANSWER = "No answer",
+	IN_MAIL = "In the mail",
+	NO_PRICE = "No price",
+	SOLD_OUT = "Sold out",
+	CANNOT = "Cannot buy",
+	HIGHER = "+%d%% %s",
+	LAST = "Last price: %s each",
+	NO_LAST = "No last price to compare.",
+	NOW = "Now: %s each",
+	OVER = "%d%% above your last price. Buy all skips it.",
+	BIG = "Only in a stack of %d. Buy all skips it.",
+	FEW = "Only %d listed.",
+	LOT = "Sold in lots of %d.",
+	AH_CHEAPER = "Auction house: %s each",
+	VENDOR_CHEAPER = "Vendor: %s each",
+	BANK = "In your bank: %d",
+	MAIL = "In your mailbox: %d",
+	BOUGHT = "Bought, in the mail: %d",
+	ALT = "%s: %d",
+	NO_MONEY = "Not enough money.",
+	BAGS_FULL = "Your bags are full.",
+	NO_RESULT = "The auction house did not confirm a purchase. Check your mailbox.",
+	ITEM = "Item %d",
+}
+
+local W, ROW_H, MAX_ROWS = 380, 20, 8
+local NAME_W, COUNT_W, COST_W, BTN_W = 140, 34, 100, 40
+local TRIES, SEARCH_WAIT, QUOTE_WAIT, RESULT_WAIT, ERROR_WAIT, LATE = 2, 5, 8, 15, 2, 30
+local QUOTE_MAX = 1.05
+local POPUPS = { "BUYOUT_AUCTION", "BID_AUCTION", "PURCHASE_AUCTION_UNIQUE" }
+local SORTS = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
+local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+local WHITE, GREY, RED, ORANGE, GREEN = { 1, 1, 1 }, { 0.5, 0.5, 0.5 }, { 1, 0.3, 0.3 }, { 1, 0.6, 0 }, { 0.3, 1, 0.3 }
+local BACKDROP = {
+	bgFile = "Interface\\Buttons\\WHITE8X8",
+	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+	edgeSize = 16,
+	insets = { left = 4, right = 4, top = 4, bottom = 4 },
+}
+
+local wins, dismissed, bought = {}, {}, {}
+local ah = { st = {}, rows = {}, byId = {}, recent = {} }
+local merchantOpen, nearVendors, vendorKey, run, sellers, pending
+local Later, CanBuy, BuyRow
+
+local function Opt() return ns.db.options end
+
+local function num(v)
+	if not ns.IsSecret(v) and type(v) == "number" then return v end
+end
+
+local function Cash() return num(GetMoney()) or 0 end
+
+-- Bought at the auction house this session and not yet counted in the mailbox.
+local function Left(id)
+	local b = bought[id]
+	if not b then return 0 end
+	local mail = ns.Stock.Mail(id)
+	b.n, b.mail = b.n - math.max(0, mail - b.mail), mail
+	if b.n > 0 then return b.n end
+	bought[id] = nil
+	return 0
+end
+
+function B.Bought(id)
+	return Left(id)
+end
+
+local function Needs()
+	local out = {}
+	for _, e in ipairs(ns.Profiles.Missing()) do
+		local left = Left(e.id)
+		local n = e.missing - ns.Stock.Bank(e.id) - ns.Stock.Mail(e.id) - left
+		out[#out + 1] = { id = e.id, n = math.max(0, n), left = left }
+	end
+	return out
+end
+
+local function NeedOf(id)
+	for _, e in ipairs(Needs()) do
+		if e.id == id then return e.n end
+	end
+	return 0
+end
+
+local function VendorPrice(id)
+	local best
+	for _, p in ipairs(ns.Sources.VendorsFor(id)) do
+		if not best or p.price < best then best = p.price end
+	end
+	return best
+end
+
+local function Kind(id, m, x, y, area)
+	local pref = ns.Sources.Pref(id)
+	if pref then return pref end
+	local s = ns.Sources.Best(id, m, x, y, area)
+	if s and (s.kind == "vendor" or s.kind == "ah") then return s.kind end
+	local a, v = ns.Prices.Get(id), VendorPrice(id)
+	if a and not (v and v <= a) then return "ah" end
+	return v and "vendor" or nil
+end
+
+-- [npc] = { [itemID] = vendor point } for items still to buy.
+local function Sellers()
+	if not sellers then
+		sellers = {}
+		for _, e in ipairs(Needs()) do
+			if e.n > 0 and ns.Sources.Pref(e.id) ~= "ah" then
+				for _, p in ipairs(ns.Sources.VendorsFor(e.id)) do
+					local t = sellers[p.npc] or {}
+					sellers[p.npc] = t
+					if not t[e.id] or p.price < t[e.id].price then t[e.id] = p end
+				end
+			end
+		end
+	end
+	return sellers
+end
+
+local function Tip(e, text, c)
+	e.tip[#e.tip + 1] = { text, c }
+end
+
+local function StockTip(e, id, left)
+	local bank, mail = ns.Stock.Bank(id), ns.Stock.Mail(id)
+	if bank > 0 then Tip(e, L.BANK:format(bank)) end
+	if mail > 0 then Tip(e, L.MAIL:format(mail)) end
+	if left > 0 then Tip(e, L.BOUGHT:format(left)) end
+	for i, a in ipairs(ns.Stock.Alts(id)) do
+		if i > 3 then break end
+		Tip(e, L.ALT:format(a.name, a.bags + a.bank + a.mail))
+	end
+end
+
+local function RowEnter(row)
+	local e = row.entry
+	GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+	GameTooltip:SetItemByID(e.id)
+	if GameTooltip:NumLines() == 0 then GameTooltip:SetText(L.ITEM:format(e.id)) end
+	if #e.tip > 0 then GameTooltip:AddLine(" ") end
+	for _, t in ipairs(e.tip) do
+		local c = t[2] or WHITE
+		GameTooltip:AddLine(t[1], c[1], c[2], c[3], true)
+	end
+	GameTooltip:Show()
+end
+
+local function RowLeave(row)
+	if GameTooltip:IsOwned(row) then GameTooltip:Hide() end
+end
+
+local function RowClick(row)
+	local _, link = C_Item.GetItemInfo(row.entry.id)
+	if link then HandleModifiedItemClick(link) end
+end
+
+local function RowBuy(button)
+	BuyRow(button:GetParent().entry.id)
+end
+
+local function InitRow(row, e)
+	if not row.icon then
+		row.icon = row:CreateTexture(nil, "ARTWORK")
+		row.icon:SetSize(16, 16)
+		row.icon:SetPoint("LEFT", row, "LEFT", 2, 0)
+		row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+		row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		row.name:SetPoint("LEFT", row, "LEFT", 22, 0)
+		row.name:SetWidth(NAME_W)
+		row.name:SetJustifyH("LEFT")
+		row.name:SetWordWrap(false)
+		row.count = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		row.count:SetPoint("LEFT", row.name, "RIGHT", 2, 0)
+		row.count:SetWidth(COUNT_W)
+		row.count:SetJustifyH("RIGHT")
+		row.cost = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		row.cost:SetWidth(COST_W)
+		row.cost:SetJustifyH("RIGHT")
+		row.cost:SetWordWrap(false)
+		row.buy = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+		row.buy:SetSize(BTN_W, ROW_H - 2)
+		row.buy:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+		row.buy:SetText(L.BUY)
+		row.buy:SetScript("OnClick", RowBuy)
+		row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+		row:RegisterForClicks("LeftButtonUp")
+		row:SetScript("OnEnter", RowEnter)
+		row:SetScript("OnLeave", RowLeave)
+		row:SetScript("OnClick", RowClick)
+	end
+	row.entry = e
+	local name, _, quality = C_Item.GetItemInfo(e.id)
+	if not name then C_Item.RequestLoadItemDataByID(e.id) end
+	row.icon:SetTexture(C_Item.GetItemIconByID(e.id) or QUESTION)
+	row.icon:SetDesaturated(e.grey and true or false)
+	row.name:SetText(name or L.ITEM:format(e.id))
+	row.count:SetText(e.count)
+	row.cost:SetText(e.text or ns.Money(e.cost))
+	row.cost:ClearAllPoints()
+	row.cost:SetPoint("RIGHT", row, "RIGHT", e.button and -(BTN_W + 6) or -2, 0)
+	row.buy:SetShown(e.button == true)
+	row.buy:SetEnabled(e.button == true and CanBuy())
+	local q = not e.grey and quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+	local c = e.grey and GREY or WHITE
+	if q then row.name:SetTextColor(q.r, q.g, q.b) else row.name:SetTextColor(c[1], c[2], c[3]) end
+	row.count:SetTextColor(c[1], c[2], c[3])
+	c = e.grey and GREY or e.color or WHITE
+	row.cost:SetTextColor(c[1], c[2], c[3])
+end
+
+local function ButtonEnter(b)
+	if not b.tip then return end
+	GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+	GameTooltip:SetText(b.tip, 1, 1, 1, 1, true)
+	GameTooltip:Show()
+end
+
+local function ButtonLeave(b)
+	if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
+end
+
+local function NewWindow(name, kind, onClick)
+	local f = CreateFrame("Frame", name, UIParent, "BackdropTemplate")
+	f:Hide()
+	f:SetWidth(W)
+	f:SetFrameStrata("HIGH")
+	f:SetToplevel(true)
+	f:SetClampedToScreen(true)
+	f:EnableMouse(true)
+	f:SetBackdrop(BACKDROP)
+	f:SetBackdropColor(0.05, 0.05, 0.05, 0.9)
+	f:SetBackdropBorderColor(1, 0.82, 0, 1)
+
+	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+	close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, -2)
+	close:HookScript("OnClick", function() dismissed[kind] = true end)
+
+	f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	f.title:SetPoint("TOP", f, "TOP", 0, -14)
+	f.title:SetWidth(W - 60)
+	f.title:SetWordWrap(false)
+
+	local box = CreateFrame("Frame", nil, f, "WowScrollBoxList")
+	box:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -40)
+	box:SetSize(W - 36, ROW_H)
+	local bar = CreateFrame("EventFrame", nil, f, "MinimalScrollBar")
+	bar:SetPoint("TOPLEFT", box, "TOPRIGHT", 6, 0)
+	bar:SetPoint("BOTTOMLEFT", box, "BOTTOMRIGHT", 6, 0)
+	local view = CreateScrollBoxListLinearView()
+	view:SetElementExtent(ROW_H)
+	view:SetElementInitializer("Button", InitRow)
+	ScrollUtil.InitScrollBoxListWithScrollBar(box, bar, view)
+	f.box, f.bar = box, bar
+
+	local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	b:SetSize(110, 22)
+	b:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -10, 10)
+	b:SetMotionScriptsWhileDisabled(true)
+	b:SetScript("OnClick", onClick)
+	b:SetScript("OnEnter", ButtonEnter)
+	b:SetScript("OnLeave", ButtonLeave)
+	f.buy = b
+
+	f.total = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	f.total:SetPoint("LEFT", f, "BOTTOMLEFT", 14, 21)
+	f.total:SetPoint("RIGHT", b, "LEFT", -8, 0)
+	f.total:SetJustifyH("LEFT")
+	f.total:SetWordWrap(false)
+	wins[kind] = f
+	return f
+end
+
+local function Fill(f, entries)
+	local shown = math.min(#entries, MAX_ROWS)
+	f.entries, f.ids = entries, {}
+	f.box:SetHeight(shown * ROW_H)
+	f.box:SetDataProvider(CreateDataProvider(entries), ScrollBoxConstants.RetainScrollPosition)
+	f.bar:SetShown(#entries > MAX_ROWS)
+	f:SetHeight(40 + shown * ROW_H + 42)
+	local sum, open = 0, 0
+	for _, e in ipairs(entries) do
+		f.ids[e.id] = true
+		if e.cost then sum = sum + e.cost elseif e.unpriced then open = open + 1 end
+	end
+	f.total:SetText(open > 0 and L.TOTAL_PART:format(ns.Money(sum), open) or L.TOTAL:format(ns.Money(sum)))
+end
+
+local function Place(f, panel, other)
+	f:ClearAllPoints()
+	if panel and panel:IsShown() then
+		f:SetPoint("TOPLEFT", panel, "TOPRIGHT", 6, 0)
+	elseif other and other:IsShown() then
+		f:SetPoint("TOPLEFT", other, "BOTTOMLEFT", 0, -6)
+	else
+		f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 16, -116)
+	end
+end
+
+local function NpcName()
+	local n = UnitName("npc")
+	if not ns.IsSecret(n) and type(n) == "string" and n ~= "" then return n end
+end
+
+-- Vendors
+
+local function VendorTip(e, id, unit, lot)
+	if lot > 1 then Tip(e, L.LOT:format(lot)) end
+	local a = ns.Prices.Get(id)
+	if a and a < unit then
+		e.color = ORANGE
+		Tip(e, L.AH_CHEAPER:format(ns.Money(a)), ORANGE)
+	end
+end
+
+local function MerchantIndex()
+	local index = {}
+	for i = 1, num(GetMerchantNumItems()) or 0 do
+		local id = num(GetMerchantItemID(i))
+		if id and not index[id] then index[id] = i end
+	end
+	return index
+end
+
+local function MerchantEntries(needs)
+	local index, out = MerchantIndex(), {}
+	for _, w in ipairs(needs) do
+		local i = w.n > 0 and ns.Sources.Pref(w.id) ~= "ah" and index[w.id]
+		local info = i and C_MerchantFrame.GetItemInfo(i)
+		if type(info) == "table" then
+			local lot, price, avail = math.max(1, num(info.stackCount) or 1), num(info.price) or 0, num(info.numAvailable) or -1
+			local count = math.ceil(w.n / lot) * lot
+			if avail >= 0 then count = math.min(count, math.floor(avail / lot) * lot) end
+			local e = { id = w.id, count = count, tip = {} }
+			if info.hasExtendedCost or info.isPurchasable == false then
+				e.grey, e.count, e.text = true, w.n, L.CANNOT
+			elseif count == 0 then
+				e.grey, e.count, e.text = true, w.n, L.SOLD_OUT
+			else
+				e.cost = price / lot * count
+				VendorTip(e, w.id, price / lot, lot)
+			end
+			StockTip(e, w.id, w.left)
+			out[#out + 1] = e
+		end
+	end
+	return out
+end
+
+local function NearEntries(needs)
+	local s, out = Sellers(), {}
+	for _, w in ipairs(needs) do
+		local best
+		for npc in pairs(nearVendors) do
+			local p = s[npc] and s[npc][w.id]
+			if p and (not best or p.price < best.price) then best = p end
+		end
+		if best and w.n > 0 then
+			local e = { id = w.id, count = w.n, cost = best.price * w.n, tip = {} }
+			VendorTip(e, w.id, best.price, 1)
+			StockTip(e, w.id, w.left)
+			out[#out + 1] = e
+		end
+	end
+	return out
+end
+
+local function NearName()
+	local name
+	for _, n in pairs(nearVendors) do
+		if name ~= nil and n ~= name then return nil end
+		name = n
+	end
+	return name or nil
+end
+
+local function StopVendor(msg)
+	if not run then return end
+	run = nil
+	if msg then ns.Print(msg) end
+	Later()
+end
+
+local function Room(id)
+	local stack = select(8, C_Item.GetItemInfo(id)) or 1
+	local family = C_Item.GetItemFamily(id) or 0
+	local room = 0
+	for bag = 0, NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4 do
+		local free, kind = C_Container.GetContainerNumFreeSlots(bag)
+		if free and (kind == 0 or bit.band(family, kind or 0) ~= 0) then
+			room = room + free * stack
+			for slot = 1, C_Container.GetContainerNumSlots(bag) do
+				local info = C_Container.GetContainerItemInfo(bag, slot)
+				if info and info.itemID == id then room = room + math.max(0, stack - (info.stackCount or stack)) end
+			end
+		end
+	end
+	return room
+end
+
+-- One purchase at a time; the next one starts when the last shows up in the bags.
+local function Step()
+	if not run or run.pending then return end
+	if not merchantOpen or ns.InCombat() then return StopVendor() end
+	local index = MerchantIndex()
+	while run.ids[1] do
+		local id = run.ids[1]
+		local i, need = index[id], NeedOf(id)
+		local info = i and need > 0 and C_MerchantFrame.GetItemInfo(i)
+		if type(info) == "table" and not info.hasExtendedCost and info.isPurchasable ~= false then
+			local lot, avail = math.max(1, num(info.stackCount) or 1), num(info.numAvailable) or -1
+			local cap = math.floor((num(GetMerchantItemMaxStack(i)) or lot) / lot) * lot
+			local amount = math.min(math.ceil(need / lot) * lot, math.max(lot, cap))
+			if avail >= 0 then amount = math.min(amount, math.floor(avail / lot) * lot) end
+			if amount > 0 then
+				local room = math.floor(Room(id) / lot) * lot
+				if room == 0 then return StopVendor(L.BAGS_FULL) end
+				amount = math.min(amount, room)
+				if (num(info.price) or 0) / lot * amount > Cash() then return StopVendor(L.NO_MONEY) end
+				local p = { id = id, before = C_Item.GetItemCount(id), amount = amount }
+				run.pending = p
+				BuyMerchantItem(i, amount)
+				C_Timer.After(5, function()
+					if run and run.pending == p then StopVendor() end
+				end)
+				return
+			end
+		end
+		table.remove(run.ids, 1)
+	end
+	StopVendor()
+end
+
+local function VendorClick()
+	if run then return StopVendor() end
+	local f = wins.vendor
+	if not merchantOpen or ns.InCombat() or not f then return end
+	local ids = {}
+	for _, e in ipairs(f.entries) do
+		if not e.grey then ids[#ids + 1] = e.id end
+	end
+	if #ids == 0 then return end
+	run = { ids = ids }
+	Step()
+	Later()
+end
+
+local function RefreshVendor()
+	local f, entries, title = wins.vendor, nil, nil
+	if Opt().buyVendor and not dismissed.vendor then
+		if merchantOpen then
+			entries, title = MerchantEntries(Needs()), NpcName()
+		elseif nearVendors then
+			entries, title = NearEntries(Needs()), NearName()
+		end
+	end
+	if not entries or #entries == 0 then
+		if f then f:Hide() end
+		return
+	end
+	if not f then
+		f = NewWindow("YouAreNotPreparedVendorList", "vendor", VendorClick)
+		f:SetScript("OnHide", function() StopVendor() end)
+	end
+	f.title:SetText(title and L.VENDOR:format(title) or merchantOpen and L.THIS_VENDOR or L.VENDORS)
+	Fill(f, entries)
+	local any = false
+	for _, e in ipairs(entries) do any = any or not e.grey end
+	f.buy:SetText(run and L.STOP or L.BUY_ALL)
+	f.buy:SetEnabled(run ~= nil or (merchantOpen and any and not ns.InCombat()))
+	f.buy.tip = not merchantOpen and L.TALK or nil
+	Place(f, merchantOpen and MerchantFrame)
+	f:Show()
+end
+
+-- Auction house
+
+function CanBuy()
+	local f = AuctionHouseFrame
+	if not (ah.open and f and f:IsShown()) or ah.purchase or ns.InCombat() then return false end
+	if f.BuyDialog and f.BuyDialog:IsShown() then return false end
+	for _, which in ipairs(POPUPS) do
+		if StaticPopup_Visible(which) then return false end
+	end
+	local ok, busy = pcall(function() return FojjiCoreNS.Auctions.Scanning() end)
+	return not (ok and busy)
+end
+
+-- Percent above the last price, when that is more than the warning setting.
+local function Over(s)
+	local c = s.cur
+	if not (s.last and c and c.qty > 0) then return nil end
+	local pct = (c.total / (s.last * c.qty) - 1) * 100
+	if pct > Opt().priceWarn then return math.floor(pct + 0.5) end
+end
+
+local function Buyable(r)
+	local c = r.s.cur
+	return r.n > 0 and c ~= nil and c.qty > 0 and not c.big and not Over(r.s)
+end
+
+local function AuctionEntry(r)
+	local s, c, p = r.s, r.s.cur, ah.purchase
+	local e = { id = r.id, count = r.n, tip = {} }
+	Tip(e, s.last and L.LAST:format(ns.Money(s.last)) or L.NO_LAST)
+	if r.n == 0 then
+		e.count, e.text, e.color = s.got or r.left, L.IN_MAIL, GREEN
+	elseif p and p.id == r.id then
+		e.count, e.text, e.cost = p.qty, L.BUYING, p.total
+	elseif c and c.qty > 0 then
+		e.count, e.cost = c.qty, c.total
+		local unit, v, over = c.total / c.qty, VendorPrice(r.id), Over(s)
+		Tip(e, L.NOW:format(ns.Money(unit)))
+		if v and v < unit then
+			e.color = ORANGE
+			Tip(e, L.VENDOR_CHEAPER:format(ns.Money(v)), ORANGE)
+		end
+		if over then
+			e.text, e.color, e.button = L.HIGHER:format(over, ns.Money(c.total)), RED, true
+			Tip(e, L.OVER:format(over), RED)
+		elseif c.big then
+			e.color, e.button = ORANGE, true
+			Tip(e, L.BIG:format(c.qty), ORANGE)
+		elseif c.qty < r.n then
+			Tip(e, L.FEW:format(c.qty))
+		end
+	elseif c then
+		e.text, e.grey = L.NONE, true
+	else
+		e.cost = s.last and s.last * r.n or nil
+		e.unpriced = not s.last
+		if ah.open then
+			e.text = (s.tries or 0) >= TRIES and ah.searching ~= r.id and L.NO_ANSWER or L.SEARCHING
+		elseif not s.last then
+			e.text = L.NO_PRICE
+		end
+	end
+	StockTip(e, r.id, r.left)
+	return e
+end
+
+local function AuctionEntries(needs)
+	local m, x, y = ns.Loc.Player()
+	local area = ns.Sources.Here()
+	local rows, byId, out = {}, {}, {}
+	for _, w in ipairs(needs) do
+		local s = ah.st[w.id]
+		if w.left > 0 or (s and s.got) or (w.n > 0 and Kind(w.id, m, x, y, area) == "ah") then
+			if not s then
+				s = { last = ns.Prices.Get(w.id) or false }
+				ah.st[w.id] = s
+			end
+			if s.cur and s.cur.need ~= w.n then s.cur, s.tries = nil, nil end
+			local r = { id = w.id, n = w.n, left = w.left, s = s }
+			rows[#rows + 1] = r
+			byId[w.id] = r
+		end
+	end
+	ah.rows, ah.byId = rows, byId
+	for i, r in ipairs(rows) do out[i] = AuctionEntry(r) end
+	return out
+end
+
+local function Search()
+	if ah.searching or not CanBuy() or not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
+	for _, r in ipairs(ah.rows) do
+		local s = r.s
+		if r.n > 0 and not s.cur and (s.tries or 0) < TRIES then
+			local id = r.id
+			s.tries = (s.tries or 0) + 1
+			ah.searching = id
+			C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(id), SORTS, false)
+			C_Timer.After(SEARCH_WAIT, function()
+				if ah.searching == id then
+					ah.searching = nil
+					Later()
+				end
+			end)
+			Later()
+			return
+		end
+	end
+end
+
+local function Found(id)
+	if ah.searching == id then ah.searching = nil end
+	Later()
+end
+
+local function Book(p)
+	local s, b = ah.st[p.id], bought[p.id]
+	if s then s.got = (s.got or 0) + p.qty end
+	if b then
+		b.n = b.n + p.qty
+	else
+		bought[p.id] = { n = p.qty, mail = p.mail }
+	end
+	sellers = nil
+end
+
+local function Finish(p, got)
+	if ah.purchase ~= p then return end
+	ah.purchase = nil
+	local s = ah.st[p.id]
+	if s then s.cur, s.tries = nil, nil end
+	if got then Book(p) end
+	Later()
+end
+
+local function Cancel()
+	ah.sending = true
+	C_AuctionHouse.CancelCommoditiesPurchase()
+	ah.sending = false
+end
+
+local function Drop(p, quoted)
+	Cancel()
+	Finish(p)
+	local s = ah.st[p.id]
+	if quoted and s then s.cur = { commodity = true, qty = p.qty, total = quoted, need = p.need } end
+end
+
+local function Sent(p)
+	p.sent = true
+	C_Timer.After(RESULT_WAIT, function()
+		if ah.purchase == p then
+			ns.Print(L.NO_RESULT)
+			Finish(p, true)
+		end
+	end)
+end
+
+local function Confirm(p)
+	Sent(p)
+	ah.sending = true
+	C_AuctionHouse.ConfirmCommoditiesPurchase(p.id, p.qty)
+	ah.sending = false
+end
+
+-- Called from a click only: the auction house needs one per purchase.
+local function Buy(r, forced)
+	local c = r.s.cur
+	if not (r.n > 0 and c and c.qty > 0) or not CanBuy() then return end
+	if c.total > Cash() then return ns.Print(L.NO_MONEY) end
+	local p = { id = r.id, qty = c.qty, total = c.total, need = r.n, commodity = c.commodity, auction = c.auction,
+		forced = forced, mail = ns.Stock.Mail(r.id) }
+	ah.purchase = p
+	if p.commodity then
+		ah.sending = true
+		C_AuctionHouse.StartCommoditiesPurchase(p.id, p.qty)
+		ah.sending = false
+		C_Timer.After(QUOTE_WAIT, function()
+			if ah.purchase == p and not p.sent then Drop(p) end
+		end)
+	else
+		p.ok = true
+		Sent(p)
+		C_AuctionHouse.PlaceBid(p.auction, p.total)
+	end
+	Later()
+end
+
+function BuyRow(id)
+	local r = ah.byId[id]
+	if r then Buy(r, true) end
+end
+
+local function AuctionClick()
+	for _, r in ipairs(ah.rows) do
+		if Buyable(r) then return Buy(r) end
+	end
+end
+
+local function AuctionButtons()
+	local f = wins.ah
+	if not (f and f:IsShown()) then return end
+	local ok = CanBuy()
+	f.buy:SetEnabled(ok and f.ready > 0)
+	f.box:ForEachFrame(function(row)
+		if row.buy then row.buy:SetEnabled(ok) end
+	end)
+end
+
+local function RefreshAuction()
+	local f = wins.ah
+	if not (Opt().buyAuction and (ah.open or ah.near) and not dismissed.ah) then
+		ah.rows, ah.byId = {}, {}
+		if f then f:Hide() end
+		return
+	end
+	local entries = AuctionEntries(Needs())
+	local ready, any = 0, false
+	for _, r in ipairs(ah.rows) do
+		any = any or r.n > 0
+		if Buyable(r) then ready = ready + 1 end
+	end
+	if not (any or (ah.open and #entries > 0 and f and f:IsShown())) then
+		if f then f:Hide() end
+		return
+	end
+	f = f or NewWindow("YouAreNotPreparedAuctionList", "ah", AuctionClick)
+	f.title:SetText(L.AUCTION)
+	Fill(f, entries)
+	f.ready = ready
+	f.buy:SetText(L.BUY_ALL_N:format(ready))
+	f.buy:SetEnabled(ready > 0 and CanBuy())
+	f.buy.tip = ah.open and L.PER_CLICK or L.OPEN_AH
+	Place(f, ah.open and AuctionHouseFrame, wins.vendor)
+	f:Show()
+	if ah.open then Search() end
+end
+
+local function Refresh()
+	RefreshVendor()
+	RefreshAuction()
+end
+
+function Later()
+	if pending then return end
+	pending = true
+	C_Timer.After(0, function()
+		pending = false
+		Refresh()
+	end)
+end
+
+local function Tick()
+	if ns.InCombat() then return end
+	local o = Opt()
+	local m, x, y = ns.Loc.Player()
+	local found, keys, new = nil, {}, false
+	if m and o.buyVendor then
+		local s = Sellers()
+		for _, p in ipairs(ns.Sources.Near("vendor", m, x, y, o.range)) do
+			if s[p.npc] and not (found and found[p.npc] ~= nil) then
+				found = found or {}
+				found[p.npc] = p.name or false
+				keys[#keys + 1] = p.npc
+				new = new or not (nearVendors and nearVendors[p.npc] ~= nil)
+			end
+		end
+	end
+	table.sort(keys)
+	local key = table.concat(keys, ",")
+	local near = m ~= nil and o.buyAuction and ns.Sources.Near("ah", m, x, y, o.range)[1] ~= nil
+	if key ~= vendorKey or near ~= ah.near then
+		vendorKey, nearVendors, ah.near = key, found, near
+		if new or not (found or merchantOpen) then dismissed.vendor = nil end
+		if not (near or ah.open) then dismissed.ah, ah.st = nil, {} end
+		Refresh()
+	end
+	if ah.open then
+		local p = ah.purchase
+		if p and p.ok and not p.sent and C_AuctionHouse.IsThrottledMessageSystemReady() then Confirm(p) end
+		Search()
+		AuctionButtons()
+	end
+end
+
+local function Loaded(_, id)
+	for _, f in pairs(wins) do
+		if f:IsShown() and f.ids[id] then return Later() end
+	end
+end
+
+local ticker
+local function UpdateTicker()
+	local on = Opt().buyVendor or Opt().buyAuction
+	if on and not ticker then
+		ticker = C_Timer.NewTicker(1, Tick)
+	elseif not on and ticker then
+		ticker:Cancel()
+		ticker = nil
+	end
+end
+
+ns.OnReady(function()
+	for _, ev in ipairs({ "YANP_NEEDS_CHANGED", "YANP_STOCK_CHANGED", "YANP_SOURCES_CHANGED" }) do
+		ns.On(ev, function()
+			for id in pairs(bought) do Left(id) end
+			sellers = nil
+			Later()
+		end)
+	end
+	ns.On("YANP_PRICES_CHANGED", Later)
+	ns.On("MERCHANT_UPDATE", Later)
+	ns.On("GET_ITEM_INFO_RECEIVED", Loaded)
+	ns.On("ITEM_DATA_LOAD_RESULT", Loaded)
+	ns.On("YANP_OPTIONS_CHANGED", function()
+		UpdateTicker()
+		Later()
+	end)
+
+	ns.On("MERCHANT_SHOW", function()
+		merchantOpen = true
+		dismissed.vendor = nil
+		Later()
+	end)
+	ns.On("MERCHANT_CLOSED", function()
+		merchantOpen = false
+		StopVendor()
+		Later()
+	end)
+	ns.On("BAG_UPDATE_DELAYED", function()
+		local p = run and run.pending
+		if p and C_Item.GetItemCount(p.id) >= p.before + p.amount then
+			run.pending = nil
+			C_Timer.After(0.2, Step)
+		end
+	end)
+	ns.On("UI_ERROR_MESSAGE", function() StopVendor() end)
+	ns.On("PLAYER_REGEN_DISABLED", function()
+		StopVendor()
+		local p = ah.purchase
+		if p and p.commodity and not p.sent then Drop(p) end
+	end)
+	ns.On("PLAYER_REGEN_ENABLED", Later)
+
+	ns.On("AUCTION_HOUSE_SHOW", function()
+		ah.open = true
+		dismissed.ah = nil
+		for _, s in pairs(ah.st) do s.cur, s.tries = nil, nil end
+		Later()
+	end)
+	ns.On("AUCTION_HOUSE_CLOSED", function()
+		ah.open, ah.searching = false, nil
+		local p = ah.purchase
+		if p and p.commodity and not p.sent then Drop(p) end
+		Later()
+	end)
+	ns.On("AUCTION_HOUSE_THROTTLED_SYSTEM_READY", function()
+		local p = ah.purchase
+		if p and p.ok and not p.sent then Confirm(p) end
+		Search()
+	end)
+	ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(_, id)
+		local r = ah.byId[id]
+		if not r then return end
+		local qty, total = 0, 0
+		for i = 1, num(C_AuctionHouse.GetNumCommoditySearchResults(id)) or 0 do
+			local x = C_AuctionHouse.GetCommoditySearchResultInfo(id, i)
+			local q, price = x and num(x.quantity), x and num(x.unitPrice)
+			if q and price then
+				local take = math.min(r.n - qty, q - (num(x.numOwnerItems) or 0))
+				if take > 0 then qty, total = qty + take, total + take * price end
+				if qty >= r.n then break end
+			end
+		end
+		r.s.cur = { commodity = true, qty = qty, total = total, need = r.n }
+		Found(id)
+	end)
+	ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(_, key)
+		local id = type(key) == "table" and num(key.itemID)
+		local r = id and ah.byId[id]
+		if not r then return end
+		local best
+		for i = 1, num(C_AuctionHouse.GetNumItemSearchResults(key)) or 0 do
+			local x = C_AuctionHouse.GetItemSearchResultInfo(key, i)
+			local q, price, auction = x and num(x.quantity), x and num(x.buyoutAmount), x and num(x.auctionID)
+			if q and q > 0 and price and auction and not x.containsOwnerItem then
+				local c = { auction = auction, qty = q, total = price, big = q > r.n, need = r.n }
+				if not best or (best.big and not c.big)
+					or (best.big == c.big and (c.big and c.qty < best.qty or not c.big and price / q < best.total / best.qty)) then
+					best = c
+				end
+			end
+		end
+		r.s.cur = best or { qty = 0, total = 0, need = r.n }
+		Found(id)
+	end)
+	ns.On("COMMODITY_PRICE_UPDATED", function(_, _, total)
+		local p = ah.purchase
+		if not (p and p.commodity) or p.ok then return end
+		total = num(total)
+		local s = ah.st[p.id]
+		local limit = s and s.last and not p.forced and s.last * p.qty * (1 + Opt().priceWarn / 100)
+		if not total or total > p.total * QUOTE_MAX or (limit and total > limit) or total > Cash() or ns.InCombat() then
+			return Drop(p, total)
+		end
+		p.ok, p.total = true, total
+		if C_AuctionHouse.IsThrottledMessageSystemReady() then Confirm(p) end
+	end)
+	ns.On("COMMODITY_PRICE_UNAVAILABLE", function()
+		local p = ah.purchase
+		if p and p.commodity and not p.sent then Drop(p) end
+	end)
+	ns.On("COMMODITY_PURCHASE_SUCCEEDED", function()
+		local p = ah.purchase
+		if p and p.commodity and p.sent then Finish(p, true) end
+	end)
+	ns.On("COMMODITY_PURCHASE_FAILED", function()
+		local p = ah.purchase
+		if p and p.commodity then Finish(p) end
+	end)
+	ns.On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auction)
+		local p = ah.purchase
+		if p and p.auction and p.auction == auction then return Finish(p, true) end
+		local q = ah.recent[auction]
+		if q then
+			ah.recent[auction] = nil
+			Book(q)
+			Later()
+		end
+	end)
+	ns.On("AUCTION_HOUSE_SHOW_ERROR", function()
+		local p = ah.purchase
+		if not (p and p.auction) or p.failing then return end
+		p.failing = true
+		C_Timer.After(ERROR_WAIT, function()
+			if ah.purchase ~= p then return end
+			ah.recent[p.auction] = p
+			C_Timer.After(LATE, function() ah.recent[p.auction] = nil end)
+			Finish(p)
+		end)
+	end)
+
+	for _, name in ipairs({ "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase" }) do
+		hooksecurefunc(C_AuctionHouse, name, function()
+			local p = ah.purchase
+			if p and p.commodity and not p.sent and not ah.sending then
+				ah.purchase = nil
+				Later()
+			end
+		end)
+	end
+	UpdateTicker()
+end)

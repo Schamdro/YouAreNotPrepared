@@ -15,8 +15,9 @@ local T = {
 	LEAVE = "Moving away from a vendor that sells missing items",
 	TELEPORT = "About to teleport away from a vendor that sells missing items",
 	TELEPORT_TT = "Within the leaving distance of the vendor. Casting a teleport, portal or hearthstone, using a teleport item, getting a summon, or pointing at a portal or teleport device. Walk-in portals and teleports from NPCs give no warning.",
+	CLASS_BUFF = "Near a group member who can give you a missing class buff",
 	RANGE = "Nearby range",
-	RANGE_TT = "How close a vendor, auction house or mailbox must be to count as nearby.",
+	RANGE_TT = "How close a vendor, auction house, mailbox or group member must be to count as nearby.",
 	FLIGHT_RANGE = "Flight master range",
 	FLIGHT_RANGE_TT = "How close a vendor or auction house must be to the flight master.",
 	LEAVE_RANGE = "Leaving distance",
@@ -37,10 +38,26 @@ local T = {
 	MERGE_TT = "How the counts combine when an item is in more than one active list.",
 	ADD_UP = "Add up",
 	HIGHEST = "Take the highest",
+	SEC_BUFFS = "Buffs",
+	CLASS_CAPITAL = "Show class buffs in capital cities",
+	CLASS_CAPITAL_TT = "Missing class buffs also show while you are in a capital city.",
+	CLASS_ALWAYS = "Always show class buffs",
+	CLASS_ALWAYS_TT = "Shows missing class buffs even when no one nearby can cast them.",
 	SEC_PRICES = "Auction prices",
 	PRICE_SOURCE = "Price source",
 	FIRST = "First available",
 	NOT_LOADED = "Not loaded.",
+	SEC_BUY = "Buy lists",
+	BUY_VENDOR = "Vendor list",
+	BUY_VENDOR_TT = "Near a vendor that sells missing items, shows what to buy there with the total cost and a Buy all button.",
+	BUY_AUCTION = "Auction house list",
+	BUY_AUCTION_TT = "At the auction house, shows what to buy there with the total cost and a Buy all button.",
+	PRICE_WARN = "Price warning",
+	PRICE_WARN_TT = "Warns when an auction costs this much more than your last price data.",
+	SEC_RAIDS = "Raids",
+	RAID_WARN = "Warn at login about raids with no list",
+	RAID_WARN_TT = "Only on max-level characters. Lists the raids that no list of this character is set up for this week.",
+	RAID_ON_TT = "Untick to mute this raid until you tick it again.",
 	SEC_PROFILES = "Profiles",
 	EDITOR = "Open profile editor",
 	SEC_MINIMAP = "Minimap",
@@ -119,6 +136,20 @@ local function Register()
 		Settings.CreateSlider(category, setting, opts, tooltip)
 	end
 
+	local function RaidRow(id, name)
+		local setting = Settings.RegisterProxySetting(category, "YANP_RAID_" .. id, Settings.VarType.Boolean, name, true,
+			function()
+				local m = ns.char.mute and ns.char.mute[id]
+				return not ns.db.options.raidOff[id] and not (type(m) == "number" and m > time())
+			end,
+			function(v)
+				ns.db.options.raidOff[id] = not v or nil
+				if v and ns.char.mute then ns.char.mute[id] = nil end
+			end)
+		setting:SetValueChangedCallback(function() Changed("raidOff") end)
+		Settings.CreateCheckbox(category, setting, T.RAID_ON_TT)
+	end
+
 	local tr, dt = o.triggers, d.triggers
 	TryControl(Header, T.SEC_TRIGGERS)
 	TryControl(Checkbox, tr, "cityEnter", "triggers.cityEnter", T.CITY_ENTER, dt.cityEnter)
@@ -129,6 +160,7 @@ local function Register()
 	TryControl(Checkbox, tr, "flightMaster", "triggers.flightMaster", T.FLIGHT, dt.flightMaster, T.FLIGHT_TT)
 	TryControl(Checkbox, tr, "leaveVendor", "triggers.leaveVendor", T.LEAVE, dt.leaveVendor)
 	TryControl(Checkbox, tr, "teleport", "triggers.teleport", T.TELEPORT, dt.teleport, T.TELEPORT_TT)
+	TryControl(Checkbox, tr, "classBuff", "triggers.classBuff", T.CLASS_BUFF, dt.classBuff)
 	TryControl(function()
 		Slider(Add(o, "range", "range", Settings.VarType.Number, T.RANGE, d.range), 10, 100, 5, T.YARDS, T.RANGE_TT)
 	end)
@@ -160,10 +192,40 @@ local function Register()
 		Settings.CreateDropdown(category, setting, MergeOptions, T.MERGE_TT)
 	end)
 
+	TryControl(Header, T.SEC_BUFFS)
+	TryControl(Checkbox, o, "classBuffCapital", "classBuffCapital", T.CLASS_CAPITAL, d.classBuffCapital, T.CLASS_CAPITAL_TT)
+	TryControl(Checkbox, o, "classBuffAlways", "classBuffAlways", T.CLASS_ALWAYS, d.classBuffAlways, T.CLASS_ALWAYS_TT)
+
 	TryControl(Header, T.SEC_PRICES)
 	TryControl(function()
 		local setting = Add(o, "priceSource", "priceSource", Settings.VarType.String, T.PRICE_SOURCE, d.priceSource)
 		Settings.CreateDropdown(category, setting, PriceOptions)
+	end)
+
+	TryControl(Header, T.SEC_BUY)
+	TryControl(Checkbox, o, "buyVendor", "buyVendor", T.BUY_VENDOR, d.buyVendor, T.BUY_VENDOR_TT)
+	TryControl(Checkbox, o, "buyAuction", "buyAuction", T.BUY_AUCTION, d.buyAuction, T.BUY_AUCTION_TT)
+	TryControl(function()
+		Slider(Add(o, "priceWarn", "priceWarn", Settings.VarType.Number, T.PRICE_WARN, d.priceWarn),
+			5, 100, 5, T.PERCENT, T.PRICE_WARN_TT)
+	end)
+
+	TryControl(Header, T.SEC_RAIDS)
+	TryControl(Checkbox, o, "raidWarn", "raidWarn", T.RAID_WARN, d.raidWarn, T.RAID_WARN_TT)
+	TryControl(function()
+		local seen, off = {}, {}
+		for _, r in ipairs(ns.Raids.List()) do
+			seen[r.id] = true
+			RaidRow(r.id, r.name)
+		end
+		for id in pairs(o.raidOff) do
+			if not seen[id] then off[#off + 1] = id end
+		end
+		table.sort(off)
+		for _, id in ipairs(off) do
+			local name = GetRealZoneText(id)
+			RaidRow(id, name ~= "" and name or tostring(id))
+		end
 	end)
 
 	TryControl(Header, T.SEC_PROFILES)

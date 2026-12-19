@@ -2,6 +2,8 @@ local ADDON, ns = ...
 local S = {}; ns.Sources = S
 
 local CELL, MERGE, MAIL_NEAR, MAX_READS = 250, 30, 10, 5
+local CITIES = { 1453, 1454, 1455, 1456, 1457, 1458 }
+local PREFS = { vendor = true, ah = true }
 local floor, sqrt, pairs, ipairs, type, tonumber, pcall = math.floor, math.sqrt, pairs, ipairs, type, tonumber, pcall
 
 local grid = {}      -- [map][cx][cy] = { point, ... }
@@ -9,6 +11,8 @@ local byNpc = {}     -- [npc] = { vendor = { point, ... }, ah = { point, ... } }
 local learnedSells = {} -- [itemID] = { [npc] = { price, count, stock } }
 local parsed = {}    -- [itemID] = { repF, repR, price, sells = { { npc, stock, repF, repR }, ... } } or false
 local repCache = {}
+local all = {}       -- [kind] = { point, ... }, usable points only
+local conts = {}     -- [uiMapID] = continent or false
 
 local function plain(v, t)
 	if issecretvalue and issecretvalue(v) then return nil end
@@ -66,7 +70,7 @@ local function AddLearnedPoints(kind, npc, e)
 end
 
 function S.Build()
-	grid, byNpc, learnedSells = {}, {}, {}
+	grid, byNpc, learnedSells, all = {}, {}, {}, {}
 	local L = ns.db.learned
 	for npc, s in pairs(ns.Npcs or {}) do
 		local side, flags, name, spots = s:match("^(%a)|(%a*)|([^|]*)|(.*)$")
@@ -127,7 +131,9 @@ function S.Near(kind, map, x, y, range)
 end
 
 local function AllPoints(kind)
-	local out = {}
+	local out = all[kind]
+	if out then return out end
+	out = {}
 	for _, gm in pairs(grid) do
 		for _, col in pairs(gm) do
 			for _, cell in pairs(col) do
@@ -137,6 +143,7 @@ local function AllPoints(kind)
 			end
 		end
 	end
+	all[kind] = out
 	return out
 end
 
@@ -174,7 +181,7 @@ local function AddVendor(out, npc, price, stock)
 	local e = byNpc[npc]
 	for _, p in ipairs(e and e.vendor or {}) do
 		if SideOK(p.side) then
-			out[#out + 1] = { npc = npc, name = p.name, map = p.map, x = p.x, y = p.y, price = price, stock = stock }
+			out[#out + 1] = { npc = npc, name = p.name, map = p.map, x = p.x, y = p.y, price = price, stock = stock, pt = p }
 		end
 	end
 end
@@ -215,16 +222,37 @@ local function AuctionPrice(itemID)
 	return type(p) == "number" and p > 0 and p or nil
 end
 
-function S.Best(itemID, map, x, y)
-	local vp, vd, vfar = Nearest(S.VendorsFor(itemID), map, x, y)
-	local ahPrice = AuctionPrice(itemID)
-	local ap, ad, afar
-	if ahPrice and (not vp or ahPrice < vp.price) then ap, ad, afar = Nearest(AllPoints("ah"), map, x, y) end
-	if ap then
-		return { kind = "ah", price = ahPrice, npc = ap.npc, name = ap.name, map = ap.map, x = ap.x, y = ap.y, dist = ad, far = afar }
-	elseif vp then
-		return { kind = "vendor", price = vp.price, npc = vp.npc, name = vp.name, map = vp.map, x = vp.x, y = vp.y, dist = vd, far = vfar }
+local function Cont(uiMapID)
+	local c = conts[uiMapID]
+	if c == nil then
+		local ok, m = pcall(C_Map.GetWorldPosFromMapPos, uiMapID, CreateVector2D(0.5, 0.5))
+		c = ok and plain(m, "number") or false
+		conts[uiMapID] = c
 	end
+	return c
+end
+
+local function Inside(p, uiMapID)
+	if Cont(uiMapID) ~= p.map then return false end
+	local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, p.map, CreateVector2D(p.x, p.y), uiMapID)
+	if not ok or type(pos) ~= "table" then return false end
+	local x, y = pos.x, pos.y
+	return type(x) == "number" and type(y) == "number" and x > 0 and x < 1 and y > 0 and y < 1
+end
+
+-- Inside the map of the area and not in a capital city that is not the area.
+local function InArea(p, area)
+	local seen = p.areas or {}
+	p.areas = seen
+	local v = seen[area]
+	if v == nil then
+		v = Inside(p, area)
+		for _, city in ipairs(CITIES) do
+			if v and city ~= area and Inside(p, city) then v = false end
+		end
+		seen[area] = v
+	end
+	return v
 end
 
 function S.HasNearby(itemID, map, x, y, range)
@@ -235,24 +263,124 @@ function S.HasNearby(itemID, map, x, y, range)
 	return AuctionPrice(itemID) ~= nil and S.Near("ah", map, x, y, range)[1] ~= nil
 end
 
-local function InMap(p, map, uiMapID)
-	if p.map ~= map then return false end
-	local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, map, CreateVector2D(p.x, p.y), uiMapID)
-	if not ok or type(pos) ~= "table" then return false end
-	local x, y = pos.x, pos.y
-	return type(x) == "number" and type(y) == "number" and x > 0 and x < 1 and y > 0 and y < 1
-end
-
 -- A vendor or, with an auction price, an auction house inside the zone map uiMapID.
 function S.HasInMap(itemID, map, uiMapID)
 	for _, p in ipairs(S.VendorsFor(itemID)) do
-		if InMap(p, map, uiMapID) then return true end
+		if p.map == map and InArea(p.pt, uiMapID) then return true end
 	end
 	if not AuctionPrice(itemID) then return false end
 	for _, p in ipairs(AllPoints("ah")) do
-		if InMap(p, map, uiMapID) then return true end
+		if p.map == map and InArea(p, uiMapID) then return true end
 	end
 	return false
+end
+
+-- Cheapest point, nearest among equal prices; with an area only points inside it.
+local function Cheapest(list, map, x, y, area)
+	local best, bp, bd
+	for _, p in ipairs(list) do
+		if not area or InArea(p.pt or p, area) then
+			local price = p.price or 0
+			local d = map and p.map == map and Dist(x, y, p.x, p.y) or math.huge
+			if not best or price < bp or price == bp and d < bd then best, bp, bd = p, price, d end
+		end
+	end
+	return best
+end
+
+local function Src(kind, p, price, map, x, y)
+	local d = map and p.map == map and p.x and Dist(x, y, p.x, p.y) or nil
+	return { kind = kind, price = price, npc = p.npc, name = p.name, map = p.map, x = p.x, y = p.y, dist = d, far = d == nil }
+end
+
+local function BuySource(itemID, map, x, y, area, pref)
+	local vendors, ahPrice = S.VendorsFor(itemID), AuctionPrice(itemID)
+	local ahs = ahPrice and AllPoints("ah") or {}
+	local v = area and Cheapest(vendors, map, x, y, area)
+	local a = area and Cheapest(ahs, map, x, y, area)
+	local useAH
+	if pref == "vendor" and vendors[1] then
+		useAH = false
+	elseif pref == "ah" and ahs[1] then
+		useAH = true
+	elseif v or a then
+		useAH = a and (not v or ahPrice < v.price)
+	else
+		local n = Nearest(vendors, map, x, y)
+		useAH = ahs[1] and (not n or ahPrice < n.price)
+	end
+	if useAH then
+		local src = Src("ah", a or Nearest(ahs, map, x, y), ahPrice, map, x, y)
+		local c = Cheapest(vendors, map, x, y)
+		if c and c.price < ahPrice then src.orange, src.other = true, Src("vendor", c, c.price, map, x, y) end
+		return src
+	end
+	local p = v or Nearest(vendors, map, x, y)
+	if not p then return nil end
+	local src = Src("vendor", p, p.price, map, x, y)
+	if ahs[1] and ahPrice < p.price then
+		src.orange, src.other = true, Src("ah", a or Nearest(ahs, map, x, y), ahPrice, map, x, y)
+	end
+	return src
+end
+
+local function StockSource(itemID, map, x, y)
+	local St = ns.Stock
+	local n = St.Mail(itemID)
+	if n > 0 then
+		local p = Nearest(AllPoints("mail"), map, x, y)
+		local src = p and Src("mail", p, nil, map, x, y) or { kind = "mail" }
+		src.count = n
+		return src
+	end
+	n = St.Bank(itemID)
+	if n > 0 then return { kind = "bank", count = n } end
+	local alt = St.Alts(itemID)[1]
+	if alt then return { kind = "alt", name = alt.name, count = alt.bags + alt.bank + alt.mail } end
+end
+
+local function OtherSource(itemID, map, x, y)
+	local c = ns.Buffs.ItemSource(itemID)
+	if c then return { kind = "class", class = c.class, name = c.name } end
+	local d = ns.Drops.Best(itemID, map, x, y)
+	if not d then return nil end
+	local src = Src(d.kind, d, nil, map, x, y)
+	src.zone, src.chance, src.quest = d.zone, d.chance, d.quest
+	return src
+end
+
+-- A vendor or the auction house; without one your mailbox, bank or alts; then a class, an NPC or a drop.
+function S.Best(itemID, map, x, y, area)
+	local pref = S.Pref(itemID)
+	local src = BuySource(itemID, map, x, y, area, pref) or StockSource(itemID, map, x, y) or OtherSource(itemID, map, x, y)
+	if src then src.pref = pref end
+	return src
+end
+
+function S.Pref(itemID)
+	local v = ns.db.prefs[itemID]
+	return PREFS[v] and v or nil
+end
+
+function S.SetPref(itemID, kind)
+	ns.db.prefs[itemID] = PREFS[kind] and kind or nil
+	ns.Fire("YANP_SOURCES_CHANGED")
+end
+
+-- The capital city you are in, else your zone.
+function S.Here()
+	local city = ns.Loc.Capital()
+	if city then return city end
+	local ok, id = pcall(C_Map.GetBestMapForUnit, "player")
+	id = ok and plain(id, "number") or nil
+	local zone = Enum.UIMapType.Zone
+	for _ = 1, 6 do
+		local info = id and C_Map.GetMapInfo(id)
+		local kind = type(info) == "table" and plain(info.mapType, "number")
+		if not kind or kind < zone then return nil end
+		if kind == zone then return id end
+		id = plain(info.parentMapID, "number")
+	end
 end
 
 local function NpcID()

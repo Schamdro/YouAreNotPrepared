@@ -7,8 +7,7 @@ local L = {
 	NONE = "No known source on this continent for the missing items.",
 	NO_POS = "Waypoints can't be set here.",
 	NO_PIN = "The map pin can't be set for %s.",
-	VENDOR = "Vendor",
-	AH = "Auction house",
+	KIND = { vendor = "Vendor", ah = "Auction house", mail = "Mailbox", npc = "NPC", drop = "Drop" },
 	ITEM = "Item %d",
 	YARDS = "%d yd",
 	AT = "%s, %s",
@@ -19,7 +18,12 @@ local ARRIVE, OPENED = 15, 30
 local ICON = {
 	vendor = "Interface\\GossipFrame\\VendorGossipIcon",
 	ah = "Interface\\Minimap\\Tracking\\Auctioneer",
+	mail = "Interface\\Minimap\\Tracking\\Mailbox",
+	npc = "Interface\\GossipFrame\\AvailableQuestIcon",
+	drop = "Interface\\TargetingFrame\\UI-TargetingFrame-Skull",
 }
+local STOPS = { vendor = true, ah = true, npc = true, drop = true }
+local OPENS = { MERCHANT_SHOW = "vendor", AUCTION_HOUSE_SHOW = "ah", MAIL_SHOW = "mail" }
 local MARKER = "SuperTrackedFrame"
 local HIDE_MAX = 12
 
@@ -226,8 +230,8 @@ local function OnHitEnter(self)
 	local stop = own and own.stop
 	if not stop then return end
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-	GameTooltip:SetText(stop.name or (stop.kind == "ah" and L.AH or L.VENDOR))
-	GameTooltip:AddLine(stop.kind == "ah" and L.AH or L.VENDOR, 0.8, 0.8, 0.8)
+	GameTooltip:SetText(stop.name or L.KIND[stop.kind])
+	GameTooltip:AddLine(L.KIND[stop.kind], 0.8, 0.8, 0.8)
 	for _, id in ipairs(StopItems(stop)) do
 		GameTooltip:AddDoubleLine(ItemName(id), tostring(missingCount[id]), 1, 1, 1, 1, 1, 1)
 	end
@@ -293,9 +297,9 @@ local function UpdateMarker(stop, d)
 	end
 	local names = {}
 	for _, id in ipairs(StopItems(stop)) do names[#names + 1] = ItemName(id) end
-	marker.icon:SetTexture(ICON[stop.kind] or ICON.vendor)
+	marker.icon:SetTexture(ICON[stop.kind])
 	marker.label:SetText(table.concat(names, ", "))
-	local name = stop.name or (stop.kind == "ah" and L.AH or L.VENDOR)
+	local name = stop.name or L.KIND[stop.kind]
 	marker.where:SetText(d and L.AT:format(name, L.YARDS:format(d + 0.5)) or name)
 	local okC, clamped = pcall(C_Navigation.WasClampedToScreen)
 	local edge = okC and Plain(clamped) == true
@@ -342,24 +346,43 @@ local function Tick()
 	UpdateMarker(stop, d)
 end
 
-function Waypoints.Start(missing)
+local function NearestMail(m, x, y)
+	local best, bd
+	for _, p in ipairs(ns.Sources.MailPoints()) do
+		local d = p.map == m and Dist(x, y, p.x, p.y)
+		if d and (not bd or d < bd) then best, bd = p, d end
+	end
+	return best
+end
+
+-- One stop per shown source; items in your mailbox go to the nearest mailbox.
+function Waypoints.Start(missing, area)
 	local m, px, py = ns.Loc.Player()
 	if not m then return ns.Print(L.NO_POS) end
+	area = area or ns.Sources.Here()
 	local groups, list, other = {}, {}, {}
+	local function Add(b, id)
+		if b.map ~= m then
+			other[#other + 1] = ItemName(id)
+			return
+		end
+		local key = b.kind .. ":" .. tostring(b.npc or b.name) .. ":" .. b.x .. ":" .. b.y
+		local g = groups[key]
+		if g == nil then
+			g = ToMap(b.map, b.x, b.y) ~= nil
+				and { kind = b.kind, npc = b.npc, name = b.name, map = b.map, x = b.x, y = b.y, items = {} }
+			groups[key] = g
+			if g then list[#list + 1] = g else ns.Print(L.NO_PIN:format(b.name or L.KIND[b.kind])) end
+		end
+		if g then g.items[#g.items + 1] = id end
+	end
+	local mailbox = NearestMail(m, px, py)
 	for _, e in ipairs(missing or ns.Profiles.Missing()) do
-		local b = ns.Sources.Best(e.id, m, px, py)
-		if b and (b.far or b.map ~= m) then
-			other[#other + 1] = ItemName(e.id)
-		elseif b then
-			local key = b.kind .. ":" .. tostring(b.npc) .. ":" .. b.x .. ":" .. b.y
-			local g = groups[key]
-			if g == nil then
-				g = ToMap(b.map, b.x, b.y) ~= nil
-					and { kind = b.kind, npc = b.npc, name = b.name, map = b.map, x = b.x, y = b.y, items = {} }
-				groups[key] = g
-				if g then list[#list + 1] = g else ns.Print(L.NO_PIN:format(b.name or "?")) end
-			end
-			if g then g.items[#g.items + 1] = e.id end
+		local mail = ns.Stock.Mail(e.id)
+		if mail > 0 and mailbox then Add(mailbox, e.id) end
+		if e.missing > mail + ns.Stock.Bank(e.id) then
+			local b = ns.Sources.Best(e.id, m, px, py, area)
+			if b and STOPS[b.kind] and b.x then Add(b, e.id) end
 		end
 	end
 	if #other > 0 then ns.Print(L.OTHER:format(table.concat(other, ", "))) end
@@ -398,11 +421,12 @@ local function NearStop(range)
 	local stop = route and route[idx]
 	if not stop then return false end
 	local m, x, y = ns.Loc.Player()
-	return m == stop.map and Dist(x, y, stop.x, stop.y) <= range
+	return m == stop.map and Dist(x, y, stop.x, stop.y) <= range and stop
 end
 
-local function OnOpened()
-	if NearStop(OPENED) then Waypoints.Next() end
+local function OnOpened(event)
+	local stop = NearStop(OPENED)
+	if stop and stop.kind == OPENS[event] then Waypoints.Next() end
 end
 
 local function Save()
@@ -430,6 +454,7 @@ ns.OnReady(function()
 	ns.On("PLAYER_LOGOUT", Save)
 	ns.On("MERCHANT_SHOW", OnOpened)
 	ns.On("AUCTION_HOUSE_SHOW", OnOpened)
+	ns.On("MAIL_SHOW", OnOpened)
 	ns.On("YANP_NEEDS_CHANGED", function()
 		if not route then return end
 		C_Timer.After(0, function()

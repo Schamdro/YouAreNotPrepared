@@ -8,7 +8,9 @@ local T = {
 	COPY = " (copy)",
 }
 
-local SLOTS = { "all", 1, 2 }
+local FIELDS = { "items", "buffs", "time", "raids", "trig" }
+local OPTS = { "area", "leave", "member" }
+local FLAGS = { "group", "raidGroup", "raid", "ready", "start" }
 
 local function Changed()
 	ns.Fire("YANP_NEEDS_CHANGED")
@@ -36,6 +38,21 @@ local function Sorted(list)
 	return out
 end
 
+local function IsId(v)
+	return type(v) == "number" and v >= 1 and v % 1 == 0
+end
+
+local function Minutes(v)
+	v = tonumber(v)
+	if not v or v ~= v then return nil end
+	return math.min(240, math.max(0, math.floor(v)))
+end
+
+local function Minute(v)
+	if type(v) ~= "number" or v ~= v then return 0 end
+	return math.floor(v) % 1440
+end
+
 local function CleanItems(items)
 	if type(items) ~= "table" then return {} end
 	for id, n in pairs(items) do
@@ -48,6 +65,103 @@ local function CleanItems(items)
 	return items
 end
 
+local function CleanBuffs(buffs)
+	local out = {}
+	if type(buffs) == "table" then
+		for key, min in pairs(buffs) do
+			if IsId(key) then out[key] = Minutes(min) end
+		end
+	end
+	return out
+end
+
+local function CleanRaids(raids)
+	local out = {}
+	if type(raids) == "table" then
+		for id, on in pairs(raids) do
+			if IsId(id) and on == true then out[id] = true end
+		end
+	end
+	return out
+end
+
+local function CleanDate(x)
+	if type(x) ~= "table" then return nil end
+	local y, m, d = tonumber(x.y), tonumber(x.m), tonumber(x.d)
+	if not (y and m and d and y >= 2000 and y <= 2100 and m >= 1 and m <= 12 and d >= 1 and d <= 31) then return nil end
+	local t = date("*t", time({ year = math.floor(y), month = math.floor(m), day = math.floor(d), hour = 12 }))
+	return { y = t.year, m = t.month, d = t.day }
+end
+
+local function CleanTime(t)
+	if type(t) ~= "table" then return nil end
+	local days = {}
+	for w = 1, 7 do
+		if type(t.days) == "table" and t.days[w] then days[w] = true end
+	end
+	return { on = t.on ~= false, kind = t.kind == "once" and "once" or "weekly", days = days,
+		date = CleanDate(t.date), from = Minute(t.from), to = Minute(t.to) }
+end
+
+local function CleanOpt(o)
+	if type(o) ~= "table" or type(o.zone) ~= "string" or o.zone == "" then return nil end
+	local off = {}
+	if type(o.off) == "table" then
+		for name, v in pairs(o.off) do
+			if type(name) == "string" and v then off[name] = true end
+		end
+	end
+	return { zone = o.zone, off = off }
+end
+
+local function CleanTrig(t)
+	if type(t) ~= "table" then return nil end
+	local out = { any = t.any == true }
+	local used = out.any
+	for _, k in ipairs(OPTS) do
+		out[k] = CleanOpt(t[k])
+		used = used or out[k] ~= nil
+	end
+	for _, k in ipairs(FLAGS) do
+		if t[k] then
+			out[k] = true
+			used = true
+		end
+	end
+	return used and out or nil
+end
+
+local function CleanList(l)
+	l.items = CleanItems(l.items)
+	l.buffs = CleanBuffs(l.buffs)
+	l.raids = CleanRaids(l.raids)
+	l.time = CleanTime(l.time)
+	l.trig = CleanTrig(l.trig)
+end
+
+local function CleanAssign(a, profiles)
+	local out = {}
+	local function Give(pid, g)
+		if profiles[pid] and (g == 1 or g == 2) then
+			out[pid] = out[pid] or {}
+			out[pid][g] = true
+		end
+	end
+	for k, v in pairs(type(a) == "table" and a or {}) do
+		if type(v) == "table" then
+			for g = 1, 2 do
+				if v[g] then Give(k, g) end
+			end
+		elseif k == "all" then
+			Give(v, 1)
+			Give(v, 2)
+		else
+			Give(v, k)
+		end
+	end
+	return out
+end
+
 local function Repair()
 	local db = ns.db
 	local top = 0
@@ -57,7 +171,7 @@ local function Repair()
 		else
 			top = math.max(top, pid)
 			p.name = CleanName(p.name, T.NEW_PROFILE)
-			p.items = CleanItems(p.items)
+			CleanList(p)
 			if type(p.modes) ~= "table" then p.modes = {} end
 			for mid, m in pairs(p.modes) do
 				if type(mid) ~= "number" or type(m) ~= "table" then
@@ -65,7 +179,7 @@ local function Repair()
 				else
 					top = math.max(top, mid)
 					m.name = CleanName(m.name, T.NEW_MODE)
-					m.items = CleanItems(m.items)
+					CleanList(m)
 				end
 			end
 		end
@@ -75,11 +189,8 @@ local function Repair()
 		if type(c) ~= "table" then
 			db.chars[key] = nil
 		else
-			if type(c.assign) ~= "table" then c.assign = {} end
+			c.assign = CleanAssign(c.assign, db.profiles)
 			if type(c.modes) ~= "table" then c.modes = {} end
-			for slot, pid in pairs(c.assign) do
-				if not db.profiles[pid] then c.assign[slot] = nil end
-			end
 			for pid, set in pairs(c.modes) do
 				local p = db.profiles[pid]
 				if not p or type(set) ~= "table" then
@@ -103,9 +214,15 @@ function P.Get(pid)
 	return ns.db.profiles[pid]
 end
 
+function P.GetList(pid, mid)
+	local p = ns.db.profiles[pid]
+	if not p or mid == nil then return p end
+	return p.modes[mid]
+end
+
 function P.Create(name)
 	local pid = NewId()
-	ns.db.profiles[pid] = { name = CleanName(name, T.NEW_PROFILE), items = {}, modes = {} }
+	ns.db.profiles[pid] = { name = CleanName(name, T.NEW_PROFILE), items = {}, buffs = {}, raids = {}, modes = {} }
 	Changed()
 	return pid
 end
@@ -119,13 +236,22 @@ function P.Rename(pid, name)
 	return true
 end
 
+local function CopyList(src, name)
+	local out = { name = name }
+	for _, k in ipairs(FIELDS) do
+		if src[k] then out[k] = CopyTable(src[k]) end
+	end
+	return out
+end
+
 function P.Copy(pid)
 	local src = ns.db.profiles[pid]
 	if not src then return nil end
 	local new = NewId()
-	local p = { name = src.name .. T.COPY, items = CopyTable(src.items), modes = {} }
+	local p = CopyList(src, src.name .. T.COPY)
+	p.modes = {}
 	for _, m in pairs(src.modes) do
-		p.modes[NewId()] = { name = m.name, items = CopyTable(m.items) }
+		p.modes[NewId()] = CopyList(m, m.name)
 	end
 	ns.db.profiles[new] = p
 	Changed()
@@ -136,9 +262,7 @@ function P.Delete(pid)
 	if not ns.db.profiles[pid] then return false end
 	ns.db.profiles[pid] = nil
 	for _, c in pairs(ns.db.chars) do
-		for _, slot in ipairs(SLOTS) do
-			if c.assign[slot] == pid then c.assign[slot] = nil end
-		end
+		c.assign[pid] = nil
 		c.modes[pid] = nil
 	end
 	Changed()
@@ -154,7 +278,7 @@ function P.CreateMode(pid, name)
 	local p = ns.db.profiles[pid]
 	if not p then return nil end
 	local mid = NewId()
-	p.modes[mid] = { name = CleanName(name, T.NEW_MODE), items = {} }
+	p.modes[mid] = { name = CleanName(name, T.NEW_MODE), items = {}, buffs = {}, raids = {} }
 	Changed()
 	return mid
 end
@@ -185,11 +309,8 @@ function P.DeleteMode(pid, mid)
 end
 
 function P.Items(pid, mid)
-	local p = ns.db.profiles[pid]
-	if not p then return nil end
-	if mid == nil then return p.items end
-	local m = p.modes[mid]
-	return m and m.items
+	local list = P.GetList(pid, mid)
+	return list and list.items
 end
 
 function P.SetItem(pid, mid, itemID, count)
@@ -201,26 +322,61 @@ function P.SetItem(pid, mid, itemID, count)
 	return true
 end
 
-function P.Assign(charKey, slot, pid)
-	if slot ~= "all" and slot ~= 1 and slot ~= 2 then return false end
-	if pid ~= nil and not ns.db.profiles[pid] then return false end
+function P.SetBuff(pid, mid, key, minutes)
+	local list = P.GetList(pid, mid)
+	if not list or not IsId(key) then return false end
+	list.buffs[key] = Minutes(minutes)
+	Changed()
+	return true
+end
+
+function P.SetRaid(pid, mid, mapID, on)
+	local list = P.GetList(pid, mid)
+	if not list or not IsId(mapID) then return false end
+	list.raids[mapID] = on and true or nil
+	Changed()
+	return true
+end
+
+local function Store(pid, mid, key, value)
+	local list = P.GetList(pid, mid)
+	if not list then return false end
+	list[key] = value
+	Changed()
+	return true
+end
+
+function P.SetTime(pid, mid, t)
+	return Store(pid, mid, "time", CleanTime(t))
+end
+
+function P.SetTrig(pid, mid, t)
+	return Store(pid, mid, "trig", CleanTrig(t))
+end
+
+function P.Assign(charKey, pid, group, on)
 	local c = ns.db.chars[charKey]
-	if not c then return false end
-	c.assign[slot] = pid
+	if not c or not ns.db.profiles[pid] or (group ~= 1 and group ~= 2) then return false end
+	local set = c.assign[pid] or {}
+	set[group] = on and true or nil
+	c.assign[pid] = next(set) and set or nil
 	Changed()
 	return true
 end
 
 function P.Assigned(charKey)
-	local c = ns.db.chars[charKey]
-	return c and c.assign or {}
+	local out, c = {}, ns.db.chars[charKey]
+	for pid, set in pairs(c and c.assign or {}) do
+		out[pid] = { [1] = set[1] == true, [2] = set[2] == true }
+	end
+	return out
 end
 
 function P.Active()
-	local a, out = ns.char.assign, {}
-	local all, spec = a.all, a[ns.SpecGroup()]
-	if all and ns.db.profiles[all] then out[#out + 1] = all end
-	if spec and spec ~= all and ns.db.profiles[spec] then out[#out + 1] = spec end
+	local a, g, out = ns.char.assign, ns.SpecGroup(), {}
+	for _, e in ipairs(Sorted(ns.db.profiles)) do
+		if a[e.id] and a[e.id][g] then out[#out + 1] = e.id end
+	end
 	return out
 end
 
@@ -244,22 +400,58 @@ function P.IsModeActive(pid, mid)
 	return set and set[mid] == true or false
 end
 
+function P.Counts(pid, mid)
+	local list, set = P.GetList(pid, mid), ns.char.assign[pid]
+	if not list or not set or not set[ns.SpecGroup()] then return false end
+	if mid ~= nil and not P.IsModeActive(pid, mid) then return false end
+	return ns.Schedule.IsOpen(list.time)
+end
+
+function P.ActiveLists()
+	local out = {}
+	for _, pid in ipairs(P.Active()) do
+		local p = ns.db.profiles[pid]
+		if P.Counts(pid) then out[#out + 1] = { pid = pid, list = p, name = p.name } end
+		for _, m in ipairs(Sorted(p.modes)) do
+			if P.Counts(pid, m.id) then out[#out + 1] = { pid = pid, mid = m.id, list = p.modes[m.id], name = m.name } end
+		end
+	end
+	return out
+end
+
 function P.Required()
 	local out, highest = {}, ns.db.options.merge == "highest"
-	local function add(items)
-		for id, n in pairs(items) do
+	for _, e in ipairs(P.ActiveLists()) do
+		for id, n in pairs(e.list.items) do
 			local cur = out[id] or 0
 			out[id] = highest and math.max(cur, n) or cur + n
 		end
 	end
-	for _, pid in ipairs(P.Active()) do
+	return out
+end
+
+function P.RequiredBuffs()
+	local out = {}
+	for _, e in ipairs(P.ActiveLists()) do
+		for key, min in pairs(e.list.buffs) do
+			out[key] = math.max(out[key] or 0, min)
+		end
+	end
+	return out
+end
+
+function P.RaidLists(charKey)
+	local out, c = {}, ns.db.chars[charKey]
+	local function Add(list)
+		if ns.Schedule.UsedThisWeek(list.time) then
+			for id in pairs(list.raids) do out[id] = true end
+		end
+	end
+	for pid in pairs(c and c.assign or {}) do
 		local p = ns.db.profiles[pid]
-		add(p.items)
-		local set = ns.char.modes[pid]
-		if set then
-			for mid in pairs(set) do
-				if p.modes[mid] then add(p.modes[mid].items) end
-			end
+		if p then
+			Add(p)
+			for _, m in pairs(p.modes) do Add(m) end
 		end
 	end
 	return out

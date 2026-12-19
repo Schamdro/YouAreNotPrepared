@@ -1,0 +1,92 @@
+local ADDON, ns = ...
+local Area = {}; ns.Area = Area
+
+local Data, Grid = ns.AreaData, ns.AreaGrid
+local floor, byte = math.floor, string.byte
+
+local instance = {}
+for _, name in pairs(Data.instances) do instance[name] = true end
+
+local function plain(v, t)
+	if not ns.IsSecret(v) and type(v) == t then return v end
+end
+
+function Area.Zones()
+	local out = {}
+	for name in pairs(Data.areas) do out[#out + 1] = { name = name, instance = instance[name] or false } end
+	table.sort(out, function(a, b) return a.name < b.name end)
+	return out
+end
+
+function Area.Subs(zone)
+	return { unpack(Data.areas[zone] or {}) }
+end
+
+function Area.At(map, x, y)
+	local m = Grid[map]
+	if not m or type(x) ~= "number" or type(y) ~= "number" then return nil end
+	local row = m[floor(512 - 0.03 * x) - m.r + 1]
+	local col = floor(512 - 0.03 * y) - m.c
+	if not row or col < 0 then return nil end
+	for i = 1, #row, 4 do
+		local a1, a2, n1, n2 = byte(row, i, i + 3)
+		col = col - (n1 - 35) * 57 - (n2 - 35)
+		if col < 0 then
+			local e = Grid.areas[(a1 - 35) * 57 + a2 - 35]
+			if e then return e[1], e[2] end
+			return nil
+		end
+	end
+end
+
+local function MapZone(unit)
+	local id = plain(C_Map.GetBestMapForUnit(unit), "number")
+	local info = id and MapUtil.GetMapParentInfo(id, Enum.UIMapType.Zone)
+	return info and plain(info.name, "string")
+end
+
+function Area.Player()
+	local zone
+	if plain(IsInInstance(), "boolean") then
+		zone = Data.instances[plain(select(8, GetInstanceInfo()), "number")]
+	else
+		zone = MapZone("player")
+	end
+	zone = zone or plain(GetRealZoneText(), "string")
+	if not zone or zone == "" then return nil end
+	local sub = plain(GetSubZoneText(), "string")
+	return zone, sub ~= "" and sub or zone
+end
+
+local function RosterIndex(unit)
+	local i = tonumber(unit:match("^raid(%d+)$"))
+	if i or IsInRaid() then return i end
+	i = tonumber(unit:match("^party(%d+)$"))
+	return i and i + 1, true
+end
+
+local function RosterZone(unit)
+	local i, party = RosterIndex(unit)
+	if not i then return nil end
+	local name, _, _, _, _, _, zone, online = GetRaidRosterInfo(i)
+	if ns.IsSecret(online) or not online then return nil end
+	name = plain(name, "string")
+	if party and (not name or name:match("^[^-]+") ~= plain(UnitName(unit), "string")) then return nil end
+	zone = plain(zone, "string")
+	return zone ~= "" and zone or nil
+end
+
+function Area.Unit(unit)
+	if unit == "player" then return Area.Player() end
+	local zone = RosterZone(unit) or MapZone(unit)
+	local x, y, _, m = UnitPosition(unit)
+	local sub, at = Area.At(plain(m, "number"), plain(x, "number"), plain(y, "number"))
+	if not zone or zone == at then return zone or at, sub end
+	return zone
+end
+
+function Area.Match(opt, zone, sub)
+	if not (opt and zone) or opt.zone ~= zone then return false end
+	if not opt.off or next(opt.off) == nil then return true end
+	return sub ~= nil and not opt.off[sub]
+end

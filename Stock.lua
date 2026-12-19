@@ -1,0 +1,190 @@
+local ADDON, ns = ...
+local S = {}
+ns.Stock = S
+
+local IsSecret = ns.IsSecret
+local stock, queued, bankOpen, mailOpen
+local commodity, auctions = nil, {}
+
+local function Listed()
+	local ids = {}
+	for _, p in pairs(ns.db.profiles) do
+		for id in pairs(p.items) do ids[id] = true end
+		for _, m in pairs(p.modes) do
+			for id in pairs(m.items) do ids[id] = true end
+		end
+	end
+	return ids
+end
+
+local function Add(t, id, n)
+	t[id] = (t[id] or 0) + n
+end
+
+local function ReadBags(ids)
+	local t = {}
+	for id in pairs(ids) do
+		local n = C_Item.GetItemCount(id)
+		if n > 0 then t[id] = n end
+	end
+	return t
+end
+
+local function ReadBank(ids)
+	local t = {}
+	for bag = Enum.BagIndex.CharacterBankTab_1, Enum.BagIndex.CharacterBankTab_9 do
+		for slot = 1, C_Container.GetContainerNumSlots(bag) do
+			local info = C_Container.GetContainerItemInfo(bag, slot)
+			if info and ids[info.itemID] then Add(t, info.itemID, info.stackCount) end
+		end
+	end
+	return t
+end
+
+local function ReadMail(ids)
+	local n = GetInboxNumItems()
+	if IsSecret(n) then return stock.mail end
+	local t = {}
+	for i = 1, n do
+		for a = 1, ATTACHMENTS_MAX_RECEIVE do
+			local _, id, _, count, _, _, currency = GetInboxItem(i, a)
+			if not (currency or IsSecret(id) or IsSecret(count)) and ids[id] then Add(t, id, count) end
+		end
+	end
+	return t
+end
+
+local function Same(a, b)
+	for k, v in pairs(a) do
+		if b[k] ~= v then return false end
+	end
+	for k in pairs(b) do
+		if a[k] == nil then return false end
+	end
+	return true
+end
+
+local function Scan()
+	queued = false
+	local ids, changed = Listed(), false
+	local new = { bags = ReadBags(ids), bank = bankOpen and ReadBank(ids), mail = mailOpen and ReadMail(ids) }
+	for key, t in pairs(new) do
+		if t and not Same(stock[key], t) then
+			stock[key], changed = t, true
+		end
+	end
+	stock.time = GetServerTime()
+	if changed then ns.Fire("YANP_STOCK_CHANGED") end
+end
+
+local function Flush()
+	if queued then Scan() end
+end
+
+local function Queue()
+	if queued or not stock then return end
+	queued = true
+	C_Timer.After(1, Flush)
+end
+
+ns.OnReady(function()
+	local s = type(ns.char.stock) == "table" and ns.char.stock or {}
+	for _, key in ipairs({ "bags", "bank", "mail" }) do
+		if type(s[key]) ~= "table" then s[key] = {} end
+	end
+	ns.char.stock, stock = s, s
+	Queue()
+end)
+
+for _, ev in ipairs({ "BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED", "YANP_NEEDS_CHANGED" }) do
+	ns.On(ev, Queue)
+end
+ns.On("BAG_UPDATE", function()
+	if bankOpen then Queue() end
+end)
+ns.On("BANKFRAME_OPENED", function()
+	bankOpen = true
+	Queue()
+end)
+ns.On("BANKFRAME_CLOSED", function()
+	Flush()
+	bankOpen = false
+end)
+ns.On("MAIL_SHOW", function() mailOpen = true end)
+ns.On("MAIL_INBOX_UPDATE", function()
+	if mailOpen then Queue() end
+end)
+ns.On("MAIL_CLOSED", function()
+	Flush()
+	mailOpen = false
+end)
+ns.On("PLAYER_LOGOUT", function()
+	if stock then Scan() end
+end)
+
+local function Bought(b)
+	if not (b and stock and Listed()[b.id]) then return end
+	Add(stock.mail, b.id, b.n)
+	ns.Fire("YANP_STOCK_CHANGED")
+end
+
+local function Quantity(key, auctionID)
+	for i = 1, C_AuctionHouse.GetNumItemSearchResults(key) do
+		local r = C_AuctionHouse.GetItemSearchResultInfo(key, i)
+		if r and r.auctionID == auctionID then return r.quantity end
+	end
+	return 1
+end
+
+hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(id, n)
+	commodity = { id = id, n = n }
+end)
+
+hooksecurefunc(C_AuctionHouse, "PlaceBid", function(auctionID, bid)
+	local info = C_AuctionHouse.GetAuctionInfoByID(auctionID)
+	if info and info.buyoutAmount and bid >= info.buyoutAmount then
+		auctions[auctionID] = { id = info.itemKey.itemID, n = Quantity(info.itemKey, auctionID) }
+	end
+end)
+
+ns.On("COMMODITY_PURCHASE_SUCCEEDED", function()
+	Bought(commodity)
+	commodity = nil
+end)
+
+ns.On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auctionID)
+	local b = auctions[auctionID]
+	if not b then return end
+	auctions[auctionID] = nil
+	Bought(b)
+end)
+
+function S.Bank(itemID)
+	return stock and stock.bank[itemID] or 0
+end
+
+function S.Mail(itemID)
+	return stock and stock.mail[itemID] or 0
+end
+
+local function Count(t, id)
+	return type(t) == "table" and t[id] or 0
+end
+
+function S.Alts(itemID)
+	local out = {}
+	if not stock then return out end
+	for key, c in pairs(ns.db.chars) do
+		local s = c.stock
+		if key ~= ns.charKey and c.faction == ns.char.faction and type(s) == "table" then
+			local a = { name = key, bags = Count(s.bags, itemID), bank = Count(s.bank, itemID), mail = Count(s.mail, itemID) }
+			a.total = a.bags + a.bank + a.mail
+			if a.total > 0 then out[#out + 1] = a end
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.total ~= b.total then return a.total > b.total end
+		return a.name < b.name
+	end)
+	return out
+end

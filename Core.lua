@@ -57,13 +57,17 @@ local DEFAULTS = {
 	nextId = 1,
 	profiles = {},
 	chars = {},
+	prefs = {},
 	learned = { vendors = {}, ah = {}, mail = {} },
 	options = {
 		triggers = { cityEnter = true, cityLeave = false, mailAltCity = true, mailAltSource = false, nearSource = false,
-			flightMaster = true, leaveVendor = true, teleport = true },
+			flightMaster = true, leaveVendor = true, teleport = true, classBuff = true },
 		range = 30, flightRange = 100, leaveRange = 50, hideInCombat = false, sound = true, locked = true,
 		merge = "stack",
 		priceSource = "auto",
+		classBuffCapital = false, classBuffAlways = false,
+		raidWarn = true, raidOff = {},
+		buyVendor = true, buyAuction = true, priceWarn = 20,
 		minimap = { show = true, angle = 225 },
 		popup = { p = "TOP", rp = "TOP", x = 0, y = -160, scale = 1 },
 		editor = {},
@@ -102,6 +106,13 @@ local function InitDB()
 	o.range = InRange(o.range, 10, 100, d.range)
 	o.flightRange = InRange(o.flightRange, 20, 300, d.flightRange)
 	o.leaveRange = InRange(o.leaveRange, 10, 200, d.leaveRange)
+	o.priceWarn = InRange(o.priceWarn, 5, 100, d.priceWarn)
+	for id, v in pairs(o.raidOff) do
+		if type(id) ~= "number" or v ~= true then o.raidOff[id] = nil end
+	end
+	for id, v in pairs(db.prefs) do
+		if type(id) ~= "number" or (v ~= "vendor" and v ~= "ah") then db.prefs[id] = nil end
+	end
 	o.popup.scale = InRange(o.popup.scale, 0.5, 2, d.popup.scale)
 	o.minimap.angle = InRange(o.minimap.angle, -1e6, 1e6, d.minimap.angle)
 	db.nextId = InRange(math.floor(db.nextId), 1, 1e9, 1)

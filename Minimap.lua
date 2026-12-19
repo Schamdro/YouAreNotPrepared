@@ -15,6 +15,7 @@ local T = {
 	NO_PROFILE = "No active profile",
 	ACTIVE_MODES = "Modes: %s",
 	MISSING = "Missing items: %d",
+	MISSING_BUFFS = "Missing buffs: %d",
 	NOTHING = "Nothing is missing.",
 	HINT_LEFT = "Left-click: profile editor",
 	HINT_RIGHT = "Right-click: menu",
@@ -174,12 +175,10 @@ local function OnEnter(self)
 		GameTooltip:AddLine(T.NO_PROFILE, 1, 1, 1)
 	end
 	if #modes > 0 then GameTooltip:AddLine(T.ACTIVE_MODES:format(table.concat(modes, ", ")), 1, 1, 1, true) end
-	local n = #ns.Profiles.Missing()
-	if n > 0 then
-		GameTooltip:AddLine(T.MISSING:format(n), 1, 0.45, 0.4)
-	else
-		GameTooltip:AddLine(T.NOTHING, 0.35, 1, 0.35)
-	end
+	local n, b = #ns.Profiles.Missing(), #ns.Buffs.Missing()
+	if n > 0 then GameTooltip:AddLine(T.MISSING:format(n), 1, 0.45, 0.4) end
+	if b > 0 then GameTooltip:AddLine(T.MISSING_BUFFS:format(b), 1, 0.45, 0.4) end
+	if n + b == 0 then GameTooltip:AddLine(T.NOTHING, 0.35, 1, 0.35) end
 	GameTooltip:AddLine(T.HINT_LEFT, 0.8, 0.8, 0.8)
 	GameTooltip:AddLine(T.HINT_RIGHT, 0.8, 0.8, 0.8)
 	GameTooltip:Show()

@@ -7,12 +7,23 @@ local L = {
 	ALT_CITY = "%s is in %s.",
 	ALT_SOURCE = "%s is near a source and a mailbox.",
 	MISSING = "Missing items (%d)",
-	VENDOR = "Vendor %s",
-	AUCTION = "Auction %s",
+	BUFFS = "Missing buffs (%d)",
 	NO_SOURCE = "No known source",
 	NOT_NEAR = "No nearby source",
-	TIP_VENDOR = "Vendor: %s",
-	TIP_AH = "Auction house: %s",
+	KIND = { vendor = "Vendor", ah = "Auction", mail = "Mailbox", bank = "Bank", self = "Yourself", capital = "Any capital city" },
+	TIP = { vendor = "Vendor: %s", ah = "Auction house: %s", mail = "Mailbox: %s", npc = "From %s", drop = "Drops from %s",
+		class = "Made by %s" },
+	CHEAPER = { vendor = "Cheaper at a vendor: %s", ah = "Cheaper at the auction house: %s" },
+	ALWAYS = { vendor = "Always buy from vendor", ah = "Always buy auction" },
+	STOCK = { "In your mailbox: %d", "In your bank: %d", "On other characters: %d" },
+	PLACES = { "bags %d", "bank %d", "mail %d" },
+	QUEST = "Quest: %s",
+	SOURCE = "Source: %s",
+	LEFT = "Time left: %d min",
+	NEED = "Needed: %d min",
+	MINUTES = "%d/%d min",
+	CLICK = "Click to choose where to buy it.",
+	TOTAL = "Total cost: %s",
 	YARDS = "%d yd",
 	SET = "Set waypoints",
 	CLEAR = "Clear waypoints",
@@ -20,17 +31,25 @@ local L = {
 	DRAG = "Drag to move",
 	ITEM = "Item %d",
 	SAMPLE = "Sample item %d",
+	SAMPLE_BUFF = "Sample buff %d",
 }
 
-local W, ROW_H, MAX_ROWS = 380, 20, 10
-local NAME_W, COUNT_W, SRC_W = 146, 44, 126
+local W, ROW_H, MAX_ROWS = 440, 20, 10
+local NAME_W, COUNT_W, STOCK_W, SRC_W = 136, 50, 62, 126
 local VOICE = { 552503, 1412178 }
 local VOICE_SECONDS = 7
 local POINTS = { TOP = true, BOTTOM = true, LEFT = true, RIGHT = true, CENTER = true, TOPLEFT = true,
 	TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true }
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+local MARKS = {
+	"|TInterface\\Minimap\\Tracking\\Mailbox:12:12|t%d",
+	"|TInterface\\Minimap\\Tracking\\Banker:12:12|t%d",
+	"|A:socialqueuing-icon-group:12:12|a%d",
+}
+local WHITE, GREY, ORANGE = { r = 1, g = 1, b = 1 }, { r = 0.5, g = 0.5, b = 0.5 }, { r = 1, g = 0.5, b = 0.25 }
 
-local frame, expanded, test, reason, info, lastVoice, pending
+local frame, test, reason, info, lastVoice, pending
+local open, openRows = {}, {}
 
 local function Opt() return ns.db.options end
 
@@ -82,34 +101,110 @@ local function OnDragStop(self)
 	Place()
 end
 
+local function Area()
+	return info and info.area or ns.Sources.Here()
+end
+
+local function Color(fs, c)
+	fs:SetTextColor(c.r, c.g, c.b)
+end
+
+local function ClassName(class)
+	return LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[class] or class
+end
+
+-- The non-zero counts, each in its own format.
+local function Counts(formats, sep, ...)
+	local out = {}
+	for i = 1, select("#", ...) do
+		local n = select(i, ...)
+		if n > 0 then out[#out + 1] = formats[i]:format(n) end
+	end
+	return table.concat(out, sep)
+end
+
+local function Percent(c)
+	return (c >= 10 and "%.0f%%" or c >= 1 and "%.1f%%" or "%.2f%%"):format(c)
+end
+
 local function SourceText(e)
 	local s = e.src
-	if not s then return L.NO_SOURCE end
-	local total = ns.Money(s.price * math.max(1, e.missing or 0))
-	return (s.kind == "ah" and L.AUCTION or L.VENDOR):format(total)
+	if not s then return L.NO_SOURCE, GREY end
+	local k = s.kind
+	if k == "class" then return s.name or ClassName(s.class), RAID_CLASS_COLORS[s.class] or WHITE end
+	if k == "vendor" or k == "ah" then
+		local word = L.KIND[k]
+		return e.buy > 0 and word .. " " .. ns.Money(s.price * e.buy) or word, s.orange and ORANGE or WHITE
+	end
+	return L.KIND[k] or s.text or s.name or L.NO_SOURCE, WHITE
+end
+
+local function Where(s)
+	local parts = { s.name }
+	local zone = s.zone or s.map and s.x and ns.Waypoints.PlaceName(s.map, s.x, s.y)
+	if zone and zone ~= s.name then parts[#parts + 1] = zone end
+	if s.dist then parts[#parts + 1] = L.YARDS:format(s.dist + 0.5) end
+	return table.concat(parts, ", ")
+end
+
+local function SourceTip(s)
+	if s.kind == "class" then
+		local class = ClassName(s.class)
+		return L.TIP.class:format(s.name and ("%s (%s)"):format(s.name, class) or class)
+	end
+	local tip = L.TIP[s.kind]
+	if not tip then return nil end
+	local text = tip:format(Where(s))
+	return s.chance and ("%s (%s)"):format(text, Percent(s.chance * 100)) or text
+end
+
+local function ItemTip(e)
+	GameTooltip:SetItemByID(e.id)
+	if GameTooltip:NumLines() == 0 then GameTooltip:SetText(L.ITEM:format(e.id)) end
+	GameTooltip:AddLine(" ")
+	local s = e.src
+	if not s then
+		GameTooltip:AddLine(L.NO_SOURCE, 0.5, 0.5, 0.5)
+	else
+		local text = SourceTip(s)
+		if text then GameTooltip:AddLine(text, 1, 0.82, 0) end
+		if s.quest then GameTooltip:AddLine(L.QUEST:format(s.quest), 1, 1, 1) end
+		local o = s.other
+		if o then
+			GameTooltip:AddLine(L.CHEAPER[o.kind]:format(ns.Money(o.price * math.max(1, e.buy))), ORANGE.r, ORANGE.g, ORANGE.b)
+			GameTooltip:AddLine(Where(o), 1, 1, 1)
+		end
+	end
+	for i, n in ipairs({ e.mail, e.bank }) do
+		if n > 0 then GameTooltip:AddLine(L.STOCK[i]:format(n), 1, 1, 1) end
+	end
+	for _, a in ipairs(e.alts) do
+		GameTooltip:AddDoubleLine(a.name, Counts(L.PLACES, ", ", a.bags, a.bank, a.mail), 1, 1, 1, 1, 1, 1)
+	end
+	if s and s.pref then GameTooltip:AddLine(L.ALWAYS[s.pref], 0.1, 1, 0.1) end
+	if s and (s.orange or s.pref) then GameTooltip:AddLine(L.CLICK, 0.5, 0.5, 0.5) end
+end
+
+local function BuffTip(e)
+	if e.key then GameTooltip:SetSpellByID(e.key) end
+	if GameTooltip:NumLines() == 0 then GameTooltip:SetText(e.name) end
+	if e.sample then return end
+	GameTooltip:AddLine(" ")
+	if e.left then GameTooltip:AddLine(L.LEFT:format(math.floor(e.left / 60)), 1, 1, 1) end
+	if e.min > 0 then GameTooltip:AddLine(L.NEED:format(e.min), 1, 1, 1) end
+	GameTooltip:AddLine(L.SOURCE:format((SourceText(e))), 1, 0.82, 0)
 end
 
 local function RowEnter(row)
 	local e = row.entry
-	if not e or e.sub then return end
+	if not e or e.sub or e.opt then return end
 	GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
-	if e.sample then
+	if e.buff then
+		BuffTip(e)
+	elseif e.sample then
 		GameTooltip:SetText(e.name)
 	else
-		GameTooltip:SetItemByID(e.id)
-		if GameTooltip:NumLines() == 0 then GameTooltip:SetText(L.ITEM:format(e.id)) end
-	end
-	local s = e.src
-	if s then
-		local place = s.name or ""
-		local zone = ns.Waypoints.PlaceName(s.map, s.x, s.y)
-		if zone and zone ~= place then place = place ~= "" and place .. ", " .. zone or zone end
-		if s.dist and not s.far then place = place .. ", " .. L.YARDS:format(s.dist + 0.5) end
-		GameTooltip:AddLine(" ")
-		GameTooltip:AddLine((s.kind == "ah" and L.TIP_AH or L.TIP_VENDOR):format(place), 1, 0.82, 0)
-	elseif not e.sample then
-		GameTooltip:AddLine(" ")
-		GameTooltip:AddLine(L.NO_SOURCE, 0.5, 0.5, 0.5)
+		ItemTip(e)
 	end
 	GameTooltip:Show()
 end
@@ -118,50 +213,33 @@ local function RowLeave(row)
 	if GameTooltip:IsOwned(row) then GameTooltip:Hide() end
 end
 
-local function RowClick(row)
-	local e = row.entry
-	if not e or e.sub or e.sample then return end
-	local _, link = ItemData(e.id)
-	if link then HandleModifiedItemClick(link) end
+local function OptClick(e)
+	ns.Sources.SetPref(e.id, not e.checked and e.opt or nil)
+	Popup.Refresh()
 end
 
-local function InitRow(row, e)
-	if not row.icon then
-		row.icon = row:CreateTexture(nil, "ARTWORK")
-		row.icon:SetSize(16, 16)
-		row.icon:SetPoint("LEFT", row, "LEFT", 2, 0)
-		row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-		row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		row.name:SetPoint("LEFT", row, "LEFT", 22, 0)
-		row.name:SetWidth(NAME_W)
-		row.name:SetJustifyH("LEFT")
-		row.name:SetWordWrap(false)
-		row.count = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		row.count:SetPoint("LEFT", row.name, "RIGHT", 2, 0)
-		row.count:SetWidth(COUNT_W)
-		row.count:SetJustifyH("RIGHT")
-		row.count:SetWordWrap(false)
-		row.src = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		row.src:SetPoint("RIGHT", row, "RIGHT", -2, 0)
-		row.src:SetWidth(SRC_W)
-		row.src:SetJustifyH("RIGHT")
-		row.src:SetWordWrap(false)
-		row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-		row:RegisterForClicks("LeftButtonUp")
-		row:SetScript("OnEnter", RowEnter)
-		row:SetScript("OnLeave", RowLeave)
-		row:SetScript("OnClick", RowClick)
+local function RowClick(row)
+	local e = row.entry
+	if not e or e.sub or e.sample or e.buff then return end
+	if e.opt then return OptClick(e) end
+	local _, link = ItemData(e.id)
+	if link and HandleModifiedItemClick(link) then return end
+	local s = e.src
+	if s and (s.orange or s.pref) then
+		openRows[e.id] = not openRows[e.id]
+		Popup.Refresh()
 	end
-	row.entry = e
-	row:EnableMouse(not e.sub)
-	row.icon:SetShown(not e.sub)
-	row.count:SetShown(not e.sub)
-	row.src:SetShown(not e.sub)
-	if e.sub then
-		row.name:SetText(e.text)
-		row.name:SetTextColor(0.5, 0.5, 0.5)
-		return
-	end
+end
+
+local function Text(row, width, justify)
+	local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	fs:SetWidth(width)
+	fs:SetJustifyH(justify)
+	fs:SetWordWrap(false)
+	return fs
+end
+
+local function InitItem(row, e)
 	local name, quality, icon, _
 	if e.sample then
 		name = e.name
@@ -173,29 +251,90 @@ local function InitRow(row, e)
 	row.icon:SetDesaturated(e.grey and true or false)
 	row.name:SetText(name or L.ITEM:format(e.id))
 	row.count:SetText(("%d/%d"):format(e.have or 0, e.need or 0))
-	row.src:SetText(SourceText(e))
-	if e.grey then
-		row.name:SetTextColor(0.5, 0.5, 0.5)
-		row.count:SetTextColor(0.5, 0.5, 0.5)
-		row.src:SetTextColor(0.5, 0.5, 0.5)
-		return
-	end
+	row.stock:SetText(e.sample and "" or Counts(MARKS, " ", e.mail, e.bank, e.alt))
+	local text, color = SourceText(e)
+	row.src:SetText(text)
 	local c = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
-	if c then row.name:SetTextColor(c.r, c.g, c.b) else row.name:SetTextColor(1, 1, 1) end
-	row.count:SetTextColor(1, 1, 1)
-	if e.src then row.src:SetTextColor(1, 1, 1) else row.src:SetTextColor(0.5, 0.5, 0.5) end
+	Color(row.name, e.grey and GREY or c or WHITE)
+	Color(row.count, e.grey and GREY or WHITE)
+	Color(row.src, e.grey and GREY or color)
 end
 
-local function OnHeaderClick()
-	expanded = not expanded
-	Popup.Refresh()
+local function InitBuff(row, e)
+	row.icon:SetTexture(e.icon or QUESTION)
+	row.icon:SetDesaturated(false)
+	row.name:SetText(e.name)
+	row.count:SetText((e.min or 0) > 0 and L.MINUTES:format(e.left and math.floor(e.left / 60) or 0, e.min) or "")
+	row.stock:SetText("")
+	local text, color = SourceText(e)
+	row.src:SetText(text)
+	Color(row.name, WHITE)
+	Color(row.count, WHITE)
+	Color(row.src, color)
+end
+
+local function InitRow(row, e)
+	if not row.icon then
+		row.icon = row:CreateTexture(nil, "ARTWORK")
+		row.icon:SetSize(16, 16)
+		row.icon:SetPoint("LEFT", row, "LEFT", 2, 0)
+		row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+		row.name = Text(row, NAME_W, "LEFT")
+		row.count = Text(row, COUNT_W, "RIGHT")
+		row.count:SetPoint("LEFT", row.name, "RIGHT", 2, 0)
+		row.stock = Text(row, STOCK_W, "LEFT")
+		row.stock:SetPoint("LEFT", row.count, "RIGHT", 4, 0)
+		row.src = Text(row, SRC_W, "RIGHT")
+		row.src:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+		row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+		row.check:SetSize(20, 20)
+		row.check:SetPoint("LEFT", row, "LEFT", 20, 0)
+		row.check:SetScript("OnClick", function(self) OptClick(self:GetParent().entry) end)
+		row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+		row:RegisterForClicks("LeftButtonUp")
+		row:SetScript("OnEnter", RowEnter)
+		row:SetScript("OnLeave", RowLeave)
+		row:SetScript("OnClick", RowClick)
+	end
+	row.entry = e
+	local full = not (e.sub or e.opt)
+	row:EnableMouse(not e.sub)
+	row.icon:SetShown(full)
+	row.count:SetShown(full)
+	row.stock:SetShown(full)
+	row.src:SetShown(full)
+	row.check:SetShown(e.opt ~= nil)
+	row.name:SetPoint("LEFT", row, "LEFT", e.opt and 44 or 22, 0)
+	row.name:SetWidth(full and NAME_W or W - 80)
+	if e.sub then
+		row.name:SetText(e.text)
+		Color(row.name, GREY)
+	elseif e.opt then
+		row.check:SetChecked(e.checked)
+		row.name:SetText(L.ALWAYS[e.opt])
+		Color(row.name, WHITE)
+	elseif e.buff then
+		InitBuff(row, e)
+	else
+		InitItem(row, e)
+	end
+end
+
+local function HeaderEnter(h)
+	if not h.sum then return end
+	GameTooltip:SetOwner(h, "ANCHOR_RIGHT")
+	GameTooltip:SetText(h.text:GetText())
+	for i, n in ipairs(h.sum) do
+		if n > 0 then GameTooltip:AddLine(L.STOCK[i]:format(n), 1, 1, 1) end
+	end
+	GameTooltip:Show()
 end
 
 local function OnWaypointsClick()
 	if ns.Waypoints.Active() then
 		ns.Waypoints.Stop()
 	else
-		ns.Waypoints.Start(ns.Profiles.Missing())
+		ns.Waypoints.Start(ns.Profiles.Missing(), Area())
 	end
 end
 
@@ -209,6 +348,40 @@ local function OnLockClick()
 	Opt().locked = true
 	ns.Fire("YANP_OPTIONS_CHANGED", "locked")
 	EndTest()
+end
+
+local function NewSection(f)
+	local sec = {}
+	local h = CreateFrame("Button", nil, f)
+	h:SetSize(W - 20, 20)
+	h.icon = h:CreateTexture(nil, "ARTWORK")
+	h.icon:SetSize(14, 14)
+	h.icon:SetPoint("LEFT", h, "LEFT", 2, 0)
+	h.text = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	h.text:SetPoint("LEFT", h.icon, "RIGHT", 6, 0)
+	h.stock = h:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	h.stock:SetPoint("RIGHT", h, "RIGHT", -6, 0)
+	h:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight", "ADD")
+	h:GetHighlightTexture():SetAllPoints(h.icon)
+	h:SetScript("OnClick", function()
+		open[sec] = not open[sec]
+		Popup.Refresh()
+	end)
+	h:SetScript("OnEnter", HeaderEnter)
+	h:SetScript("OnLeave", RowLeave)
+
+	local box = CreateFrame("Frame", nil, f, "WowScrollBoxList")
+	box:SetPoint("TOPLEFT", h, "BOTTOMLEFT", 0, -2)
+	box:SetSize(W - 36, ROW_H)
+	local bar = CreateFrame("EventFrame", nil, f, "MinimalScrollBar")
+	bar:SetPoint("TOPLEFT", box, "TOPRIGHT", 6, 0)
+	bar:SetPoint("BOTTOMLEFT", box, "BOTTOMRIGHT", 6, 0)
+	local view = CreateScrollBoxListLinearView()
+	view:SetElementExtent(ROW_H)
+	view:SetElementInitializer("Button", InitRow)
+	ScrollUtil.InitScrollBoxListWithScrollBar(box, bar, view)
+	sec.header, sec.box, sec.bar = h, box, bar
+	return sec
 end
 
 local function Build()
@@ -245,29 +418,14 @@ local function Build()
 	f.context:SetWidth(W - 40)
 	f.context:SetWordWrap(false)
 
-	local h = CreateFrame("Button", nil, f)
-	h:SetSize(W - 20, 20)
-	h.icon = h:CreateTexture(nil, "ARTWORK")
-	h.icon:SetSize(14, 14)
-	h.icon:SetPoint("LEFT", h, "LEFT", 2, 0)
-	h.text = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	h.text:SetPoint("LEFT", h.icon, "RIGHT", 6, 0)
-	h:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight", "ADD")
-	h:GetHighlightTexture():SetAllPoints(h.icon)
-	h:SetScript("OnClick", OnHeaderClick)
-	f.header = h
+	f.items, f.buffs = NewSection(f), NewSection(f)
+	f.header, f.box = f.items.header, f.items.box
 
-	local box = CreateFrame("Frame", nil, f, "WowScrollBoxList")
-	box:SetPoint("TOPLEFT", h, "BOTTOMLEFT", 0, -2)
-	box:SetSize(W - 36, ROW_H)
-	local bar = CreateFrame("EventFrame", nil, f, "MinimalScrollBar")
-	bar:SetPoint("TOPLEFT", box, "TOPRIGHT", 6, 0)
-	bar:SetPoint("BOTTOMLEFT", box, "BOTTOMRIGHT", 6, 0)
-	local view = CreateScrollBoxListLinearView()
-	view:SetElementExtent(ROW_H)
-	view:SetElementInitializer("Button", InitRow)
-	ScrollUtil.InitScrollBoxListWithScrollBar(box, bar, view)
-	f.box, f.bar = box, bar
+	f.sep = f:CreateTexture(nil, "ARTWORK")
+	f.sep:SetTexture("Interface\\Common\\UI-TooltipDivider-Transparent")
+	f.sep:SetHeight(8)
+
+	f.total = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 
 	local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
 	b:SetSize(130, 22)
@@ -306,15 +464,22 @@ local function TestList()
 	return list
 end
 
-local function Rows(list)
-	local m, x, y = ns.Loc.Player()
-	local first, near, far = {}, {}, {}
+local function Entry(item, m, x, y, area)
+	local e = { id = item.id, need = item.need, have = item.have, missing = item.missing, sample = item.sample, name = item.name }
+	if e.sample then return e end
+	local St = ns.Stock
+	e.mail, e.bank, e.alts, e.alt = St.Mail(e.id), St.Bank(e.id), St.Alts(e.id), 0
+	for _, a in ipairs(e.alts) do e.alt = e.alt + a.bags + a.bank + a.mail end
+	e.buy = math.max(0, e.missing - e.mail - e.bank)
+	e.src = ns.Sources.Best(e.id, m, x, y, area)
+	return e
+end
+
+local function Rows(entries, m, x, y)
+	local first, near, far, out = {}, {}, {}, {}
 	local set = info and info.near
 	local split = (set or reason == "nearSource") and m
-	for _, item in ipairs(list) do
-		local e = { id = item.id, need = item.need, have = item.have, missing = item.missing,
-			sample = item.sample, name = item.name }
-		if not e.sample then e.src = ns.Sources.Best(e.id, m, x, y) end
+	for _, e in ipairs(entries) do
 		if set and set[e.id] then
 			first[#first + 1] = e
 		elseif split and not e.sample and not ns.Sources.HasNearby(e.id, m, x, y, Opt().range) then
@@ -324,53 +489,108 @@ local function Rows(list)
 			near[#near + 1] = e
 		end
 	end
-	for _, e in ipairs(near) do first[#first + 1] = e end
-	near = first
-	if #far > 0 then
-		near[#near + 1] = { sub = true, text = L.NOT_NEAR }
-		for _, e in ipairs(far) do near[#near + 1] = e end
+	local function Add(e)
+		out[#out + 1] = e
+		local s = e.src
+		if openRows[e.id] and s and (s.orange or s.pref) then
+			out[#out + 1] = { opt = "vendor", id = e.id, checked = s.pref == "vendor" }
+			out[#out + 1] = { opt = "ah", id = e.id, checked = s.pref == "ah" }
+		end
 	end
-	return near
+	for _, e in ipairs(first) do Add(e) end
+	for _, e in ipairs(near) do Add(e) end
+	if #far > 0 then
+		out[#out + 1] = { sub = true, text = L.NOT_NEAR }
+		for _, e in ipairs(far) do Add(e) end
+	end
+	return out
+end
+
+local function BuffRows(buffs)
+	local out = {}
+	for i, b in ipairs(buffs) do
+		out[i] = { buff = true, sample = b.sample, key = b.key, name = b.name, icon = b.icon, min = b.min, left = b.left, src = b.src }
+	end
+	return out
+end
+
+local function Section(sec, shown, y, title, rows)
+	local h = sec.header
+	h:SetShown(shown)
+	if shown then
+		h:ClearAllPoints()
+		h:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -y)
+		h.text:SetText(title)
+		h.icon:SetTexture(open[sec] and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up")
+		y = y + 22
+	end
+	if not (shown and open[sec]) then
+		sec.box:Hide()
+		sec.bar:Hide()
+		return y
+	end
+	local list = rows()
+	local n = math.min(#list, MAX_ROWS)
+	sec.box:SetHeight(n * ROW_H)
+	sec.box:SetDataProvider(CreateDataProvider(list), ScrollBoxConstants.RetainScrollPosition)
+	sec.box:Show()
+	sec.bar:SetShown(#list > MAX_ROWS)
+	return y + n * ROW_H + 6
+end
+
+local function Context()
+	if reason == "mailAltCity" and info and info.alt and info.city then return L.ALT_CITY:format(info.alt, info.city) end
+	if reason == "mailAltSource" and info and info.alt then return L.ALT_SOURCE:format(info.alt) end
+	return info and info.context
 end
 
 function Popup.Refresh()
 	if not frame then return end
-	local list = test and TestList() or ns.Profiles.Missing()
-	if #list == 0 then
+	local items = test and TestList() or ns.Profiles.Missing()
+	local buffs = ns.Buffs.Missing()
+	if test and #buffs == 0 then
+		buffs = {}
+		for i = 1, 2 do buffs[i] = { sample = true, name = L.SAMPLE_BUFF:format(i) } end
+	end
+	if #items == 0 and #buffs == 0 then
 		if frame:IsShown() then frame:Hide() end
 		return
 	end
 	local f = frame
-	local text
-	if reason == "mailAltCity" and info and info.alt and info.city then
-		text = L.ALT_CITY:format(info.alt, info.city)
-	elseif reason == "mailAltSource" and info and info.alt then
-		text = L.ALT_SOURCE:format(info.alt)
-	elseif info and info.context then
-		text = info.context
-	end
+	local text = Context()
 	f.context:SetText(text or "")
 	f.context:SetShown(text ~= nil)
-	local top = text and 54 or 38
-	f.header:ClearAllPoints()
-	f.header:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -top)
-	f.header.text:SetText(L.MISSING:format(#list))
-	f.header.icon:SetTexture(expanded and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up")
+	local y = text and 54 or 38
 
-	local listH = 0
-	if expanded then
-		local rows = Rows(list)
-		local shown = math.min(#rows, MAX_ROWS)
-		listH = shown * ROW_H
-		f.box:SetHeight(listH)
-		f.box:SetDataProvider(CreateDataProvider(rows), ScrollBoxConstants.RetainScrollPosition)
-		f.box:Show()
-		f.bar:SetShown(#rows > MAX_ROWS)
-	else
-		f.box:Hide()
-		f.bar:Hide()
+	local m, px, py = ns.Loc.Player()
+	local area = Area()
+	local entries, sum, total, priced = {}, { 0, 0, 0 }, 0, false
+	for i, item in ipairs(items) do
+		local e = Entry(item, m, px, py, area)
+		entries[i] = e
+		if not e.sample then
+			sum[1], sum[2], sum[3] = sum[1] + e.mail, sum[2] + e.bank, sum[3] + e.alt
+			if e.src and e.src.price then total, priced = total + e.src.price * e.buy, true end
+		end
 	end
-	f:SetHeight(top + 22 + (expanded and listH + 6 or 0) + 42)
+	f.header.stock:SetText(Counts(MARKS, " ", sum[1], sum[2], sum[3]))
+	f.header.sum = sum[1] + sum[2] + sum[3] > 0 and sum or nil
+	y = Section(f.items, #entries > 0, y, L.MISSING:format(#entries), function() return Rows(entries, m, px, py) end)
+	local both = #entries > 0 and #buffs > 0
+	f.sep:SetShown(both)
+	if both then
+		f.sep:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -y)
+		f.sep:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -y)
+		y = y + 8
+	end
+	y = Section(f.buffs, #buffs > 0, y, L.BUFFS:format(#buffs), function() return BuffRows(buffs) end)
+	f.total:SetShown(priced)
+	if priced then
+		f.total:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -(y + 2))
+		f.total:SetText(L.TOTAL:format(ns.Money(total)))
+		y = y + 20
+	end
+	f:SetHeight(y + 42)
 
 	local active = ns.Waypoints.Active()
 	f.waypoints:SetText(active and L.CLEAR or L.SET)
@@ -394,14 +614,14 @@ local function Later()
 end
 
 function Popup.Show(r, i)
-	if #ns.Profiles.Missing() == 0 and not test then
+	if not test and #ns.Profiles.Missing() == 0 and #ns.Buffs.Missing() == 0 then
 		if r == "manual" then ns.Print(L.NOTHING) end
 		return
 	end
 	if not frame then Build() end
 	reason, info = r, i
 	local was = frame:IsShown()
-	if not was then expanded = false end
+	if not was then open, openRows = {}, {} end
 	Popup.Refresh()
 	if not was then
 		frame:Show()
@@ -428,7 +648,7 @@ function Popup.Test()
 		Popup.Refresh()
 		Voice()
 	else
-		reason, info, expanded = nil, nil, false
+		reason, info, open, openRows = nil, nil, {}, {}
 		Popup.Refresh()
 		frame:Show()
 		Voice()
@@ -436,8 +656,8 @@ function Popup.Test()
 end
 
 ns.OnReady(function()
-	for _, ev in ipairs({ "YANP_NEEDS_CHANGED", "YANP_PRICES_CHANGED", "YANP_SOURCES_CHANGED",
-		"YANP_ROUTE_CHANGED", "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT" }) do
+	for _, ev in ipairs({ "YANP_NEEDS_CHANGED", "YANP_PRICES_CHANGED", "YANP_SOURCES_CHANGED", "YANP_ROUTE_CHANGED",
+		"YANP_BUFFS_CHANGED", "YANP_STOCK_CHANGED", "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT" }) do
 		ns.On(ev, Later)
 	end
 	ns.On("YANP_OPTIONS_CHANGED", function()
