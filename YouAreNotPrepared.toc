@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: You Are Not Prepared
 ## Notes: Reminds you when items or buffs from your profiles are missing.
-## Version: 1.6.0
+## Version: 1.7.0
 ## IconTexture: Interface\Icons\INV_Misc_Bag_07_Green
 ## SavedVariables: YouAreNotPreparedDB
 ## OptionalDeps: TradeSkillMaster, Auctionator, FojjiCore, FojjiCore_Professions, GrindValue
@@ -11,6 +11,7 @@ Core.lua
 Data.lua
 NpcData.lua
 BuffData.lua
+ItemNames.lua
 AreaData.lua
 AreaGrid.lua
 Prices.lua
@@ -30,5 +31,7 @@ Waypoints.lua
 Buy.lua
 Minimap.lua
 Options.lua
+Search.xml
+Search.lua
 Editor.lua
 EditorTriggers.lua

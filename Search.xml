@@ -1,0 +1,52 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+	<Button name="YouAreNotPreparedSearchRowTemplate" mixin="SearchBoxListElementMixin" virtual="true">
+		<Size x="250" y="24"/>
+		<Layers>
+			<Layer level="OVERLAY" textureSubLevel="3">
+				<Texture parentKey="selectedTexture" atlas="search-highlight" hidden="true">
+					<Anchors>
+						<Anchor point="TOPLEFT"/>
+						<Anchor point="BOTTOMRIGHT"/>
+					</Anchors>
+				</Texture>
+			</Layer>
+			<Layer level="OVERLAY" textureSubLevel="2">
+				<Texture parentKey="IconFrame" inherits="UI-Common-SearchIconFrameLg">
+					<Size x="21" y="21"/>
+					<Anchors>
+						<Anchor point="LEFT" x="5" y="0"/>
+					</Anchors>
+				</Texture>
+			</Layer>
+			<Layer level="OVERLAY">
+				<Texture parentKey="Icon">
+					<Anchors>
+						<Anchor point="TOPLEFT" relativeKey="$parent.IconFrame" x="1" y="-2"/>
+						<Anchor point="BOTTOMRIGHT" relativeKey="$parent.IconFrame" x="-1" y="1"/>
+					</Anchors>
+				</Texture>
+				<FontString parentKey="Name" inherits="GameFontHighlightSmall" justifyH="LEFT" wordwrap="false">
+					<Anchors>
+						<Anchor point="LEFT" relativeKey="$parent.Icon" relativePoint="RIGHT" x="5" y="0"/>
+						<Anchor point="RIGHT" x="-5" y="0"/>
+					</Anchors>
+				</FontString>
+			</Layer>
+		</Layers>
+		<NormalTexture inherits="_SearchBarSm"/>
+		<PushedTexture inherits="_SearchBarSm"/>
+		<Scripts>
+			<OnEnter method="OnEnter"/>
+			<OnClick method="OnClick"/>
+		</Scripts>
+	</Button>
+
+	<EditBox name="YouAreNotPreparedSearchBoxTemplate" inherits="SearchBoxListTemplate" letters="255" virtual="true">
+		<KeyValues>
+			<KeyValue key="buttonTemplate" value="YouAreNotPreparedSearchRowTemplate" type="string"/>
+			<KeyValue key="showAllButtonTemplate" value="SearchBoxListAllButtonTemplate" type="string"/>
+			<KeyValue key="buttonCount" value="10" type="number"/>
+			<KeyValue key="minCharacters" value="2" type="number"/>
+		</KeyValues>
+	</EditBox>
+</Ui>

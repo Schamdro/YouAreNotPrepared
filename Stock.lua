@@ -31,16 +31,21 @@ local function ReadBags(ids)
 	return t
 end
 
-local function ReadTab(t, ids, bag)
+-- Counts the listed items of a bank tab into t and every item in it into held.
+local function ReadTab(t, ids, bag, held)
 	for slot = 1, C_Container.GetContainerNumSlots(bag) do
 		local info = C_Container.GetContainerItemInfo(bag, slot)
-		if info and ids[info.itemID] then Add(t, info.itemID, info.stackCount) end
+		if info then
+			held[info.itemID] = true
+			if ids[info.itemID] then Add(t, info.itemID, info.stackCount) end
+		end
 	end
 end
 
 local function ReadBank(ids)
-	local t = {}
-	for bag = Enum.BagIndex.CharacterBankTab_1, Enum.BagIndex.CharacterBankTab_9 do ReadTab(t, ids, bag) end
+	local t, held = {}, {}
+	for bag = Enum.BagIndex.CharacterBankTab_1, Enum.BagIndex.CharacterBankTab_9 do ReadTab(t, ids, bag, held) end
+	ns.char.held.bank = held
 	return t
 end
 
@@ -49,8 +54,9 @@ local function ReadAccount(ids)
 	if not C_Bank.CanViewBank(ACCOUNT) or C_Bank.FetchBankLockedReason(ACCOUNT) ~= nil then return nil end
 	local tabs = C_Bank.FetchPurchasedBankTabData(ACCOUNT)
 	if not tabs then return nil end
-	local t = {}
-	for _, tab in ipairs(tabs) do ReadTab(t, ids, tab.ID) end
+	local t, held = {}, {}
+	for _, tab in ipairs(tabs) do ReadTab(t, ids, tab.ID, held) end
+	ns.db.accountItems = held
 	return t
 end
 
@@ -110,6 +116,7 @@ ns.OnReady(function()
 		if type(s[key]) ~= "table" then s[key] = {} end
 	end
 	ns.char.stock, stock = s, s
+	if type(ns.char.held) ~= "table" then ns.char.held = {} end
 	Queue()
 end)
 
@@ -137,7 +144,9 @@ ns.On("MAIL_CLOSED", function()
 	mailOpen = false
 end)
 ns.On("PLAYER_LOGOUT", function()
-	if stock then Scan() end
+	if not stock then return end
+	Scan()
+	ns.char.held.bags = S.Held()
 end)
 
 local function Bought(b)
@@ -177,6 +186,24 @@ ns.On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auctionID)
 	Bought(b)
 end)
 
+S.Listed = Listed
+
+-- Item ids in your bags and equipped.
+function S.Held()
+	local ids = {}
+	for bag = 0, NUM_TOTAL_EQUIPPED_BAG_SLOTS do
+		for slot = 1, C_Container.GetContainerNumSlots(bag) do
+			local info = C_Container.GetContainerItemInfo(bag, slot)
+			if info then ids[info.itemID] = true end
+		end
+	end
+	for slot = INVSLOT_AMMO, INVSLOT_LAST_EQUIPPED do
+		local id = GetInventoryItemID("player", slot)
+		if id then ids[id] = true end
+	end
+	return ids
+end
+
 function S.Bank(itemID)
 	return stock and stock.bank[itemID] or 0
 end
@@ -194,16 +221,23 @@ local function Count(t, id)
 	return type(t) == "table" and t[id] or 0
 end
 
-function S.Alts(itemID)
+-- Your other characters of this faction, while "Other characters" is on.
+function S.Others()
 	local out = {}
 	if not (stock and ns.db.options.otherChars) then return out end
 	for key, c in pairs(ns.db.chars) do
+		if key ~= ns.charKey and c.faction == ns.char.faction and type(c.stock) == "table" then out[key] = c end
+	end
+	return out
+end
+
+function S.Alts(itemID)
+	local out = {}
+	for key, c in pairs(S.Others()) do
 		local s = c.stock
-		if key ~= ns.charKey and c.faction == ns.char.faction and type(s) == "table" then
-			local a = { name = key, bags = Count(s.bags, itemID), bank = Count(s.bank, itemID), mail = Count(s.mail, itemID) }
-			a.total = a.bags + a.bank + a.mail
-			if a.total > 0 then out[#out + 1] = a end
-		end
+		local a = { name = key, bags = Count(s.bags, itemID), bank = Count(s.bank, itemID), mail = Count(s.mail, itemID) }
+		a.total = a.bags + a.bank + a.mail
+		if a.total > 0 then out[#out + 1] = a end
 	end
 	table.sort(out, function(a, b)
 		if a.total ~= b.total then return a.total > b.total end

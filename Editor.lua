@@ -25,9 +25,10 @@ local T = {
 	DELETE_MODE = "Delete mode",
 	ITEMS = "Items",
 	ADD = "Add",
-	ADD_HINT = "Item id or shift-click",
-	ADD_HELP = "Type an item id or shift-click an item.",
-	DROP_HINT = "Drop items here from your bags, or add them by item id or shift-click.",
+	ADD_HINT = "Name, item id or shift-click",
+	ADD_HELP = "Type part of a name, an item id or shift-click an item.",
+	NO_ITEM = "No item found.",
+	DROP_HINT = "Drop items here from your bags, or add them by name, item id or shift-click.",
 	UNKNOWN = "Unknown item.",
 	ITEM = "Item %d",
 	REMOVE = "Remove",
@@ -42,6 +43,7 @@ local T = {
 	DELETE_ASK = "Do you want to delete the item group %s?",
 	BUFFS = "Buffs",
 	ADD_BUFF = "Add buff",
+	BUFF_HINT = "Buff name",
 	NO_BUFFS = "No buffs here.",
 	MIN = "min",
 	MIN_TT = "Least time left in minutes that still counts. 0 means any.",
@@ -71,6 +73,7 @@ local CONFIRM_NAME = "YouAreNotPreparedConfirmDialog"
 local W, H = 700, 560
 local COLUMN = 229
 local SUB_MAX = 6
+local ROW = 24
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local HIGHLIGHT = "Interface\\QuestFrame\\UI-QuestTitleHighlight"
 local PEN = "Interface\\FriendsFrame\\UI-FriendsFrame-Note"
@@ -118,6 +121,15 @@ local function Placeholder(box, text)
 	local fs = Font(box, "GameFontDisable", text)
 	fs:SetPoint("LEFT", 2, 0)
 	box:HookScript("OnTextChanged", function(self) fs:SetShown(self:GetText() == "") end)
+end
+
+local function Colour(fs, quality)
+	local c = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+	if c then
+		fs:SetTextColor(c.r, c.g, c.b)
+	else
+		fs:SetTextColor(1, 1, 1)
+	end
 end
 
 local function Tip(frame, text)
@@ -175,6 +187,46 @@ local function ListArea(panel, init, hint, top)
 	empty:SetWidth(320)
 	empty:SetJustifyH("CENTER")
 	return List(area, 24, init), empty
+end
+
+-- Blizzard's search box; its list of matches opens above it.
+local function SearchBox(parent, hint, find, enter, pick)
+	local box = CreateFrame("EditBox", nil, parent, "YouAreNotPreparedSearchBoxTemplate")
+	box:ClearAllPoints()
+	box:SetPoint("BOTTOMLEFT", 8, 2)
+	box:SetWidth(250)
+	box.Instructions:SetText(hint)
+	box.matches = {}
+	box:SetScript("OnTextChanged", function(self)
+		SearchBoxListMixin.OnTextChanged(self)
+		find(self)
+	end)
+	box:HookScript("OnEditFocusGained", function(self) find(self, true) end)
+	for _, b in ipairs(box:GetButtons()) do
+		b:HookScript("OnEnter", enter)
+		b:SetScript("OnLeave", GameTooltip_Hide)
+		b:HookScript("OnClick", pick)
+	end
+	return box
+end
+
+local function ShowMatches(box, list, fill)
+	box.matches = list
+	local n = #list
+	if n == 0 then
+		box:HideSearchPreview()
+		return
+	end
+	for i, b in ipairs(box:GetButtons()) do
+		b.data = list[i]
+		if b.data then fill(b, b.data) end
+		b:SetShown(b.data ~= nil)
+	end
+	local c, y = box.searchPreviewContainer, n * ROW + 10
+	c:ClearAllPoints()
+	c:SetPoint("TOPLEFT", box, "TOPLEFT", 0, y)
+	c:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, y)
+	box:UpdateSearchPreview(true, true, n)
 end
 
 -- The row Editor.Show marked.
@@ -500,10 +552,23 @@ local function RowDrop(row)
 	if id then AddItem(id, row.data.gid) end
 end
 
+local function BoxId(text)
+	return tonumber(text:match("item:(%d+)") or text:match("^%s*(%d+)%s*$"))
+end
+
+-- An id, a link or the chosen match of a name.
 local function AddFromBox()
 	local box = f.addBox
 	local text = box:GetText()
-	local id = tonumber(text:match("item:(%d+)") or text:match("^%s*(%d+)%s*$"))
+	local id = BoxId(text)
+	if not id and box:IsTextValidForSearch(text) then
+		local e = box.matches[box.selectedIndex]
+		if not e then
+			ns.Print(T.NO_ITEM)
+			return
+		end
+		id = e.id
+	end
 	if not id then
 		ns.Print(T.ADD_HELP)
 		return
@@ -511,6 +576,25 @@ local function AddFromBox()
 	box:SetText("")
 	box:ClearFocus()
 	AddItem(id)
+end
+
+local function FillItem(b, e)
+	b.Icon:SetTexture(C_Item.GetItemIconByID(e.id) or QUESTION)
+	b.Name:SetText(e.label)
+	Colour(b.Name, C_Item.GetItemQualityByID(e.id))
+end
+
+local function FindItems(box, learn)
+	if learn then ns.Search.Learn() end
+	local text = box:GetText()
+	local ok = box:HasFocus() and box:IsTextValidForSearch(text) and not BoxId(text)
+	ShowMatches(box, ok and ns.Search.Items(text, #box:GetButtons()) or {}, FillItem)
+end
+
+local function PickItem(b)
+	f.addBox:SetText("")
+	f.addBox:Close()
+	AddItem(b.data.id)
 end
 
 local function OnInsertLink(text)
@@ -716,12 +800,7 @@ local function ItemRow(row, e)
 	end
 	row.icon:SetTexture(C_Item.GetItemIconByID(e.id) or QUESTION)
 	row.name:SetText(e.name or T.ITEM:format(e.id))
-	local c = e.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality]
-	if c then
-		row.name:SetTextColor(c.r, c.g, c.b)
-	else
-		row.name:SetTextColor(1, 1, 1)
-	end
+	Colour(row.name, e.quality)
 end
 
 local function BuildItems(p)
@@ -733,9 +812,7 @@ local function BuildItems(p)
 	Font(p, "GameFontNormalSmall", T.ALARM):SetPoint("BOTTOM", f.items, "TOPRIGHT", -94, 3)
 	Font(p, "GameFontNormalSmall", T.REBUY):SetPoint("BOTTOM", f.items, "TOPRIGHT", -48, 3)
 
-	f.addBox = EditBox(p, 220)
-	f.addBox:SetPoint("BOTTOMLEFT", 8, 2)
-	Placeholder(f.addBox, T.ADD_HINT)
+	f.addBox = SearchBox(p, T.ADD_HINT, FindItems, ItemEnter, PickItem)
 	f.addBox:SetScript("OnEnterPressed", AddFromBox)
 	f.addBox:SetScript("OnReceiveDrag", Drop)
 
@@ -764,9 +841,15 @@ local function RefreshItems()
 	Fill(f.items, f.itemsEmpty, ItemData())
 end
 
+-- A consumable's buff with the consumable's name.
+local function WithItem(name, item)
+	return item and ("%s |cff808080(%s)|r"):format(name, item) or name
+end
+
 local function BuffName(key)
 	local b = ns.BuffData.buffs[key]
-	return b and b.name or C_Spell.GetSpellName(key) or T.SPELL:format(key)
+	if b then return b.name end
+	return WithItem(C_Spell.GetSpellName(key) or T.SPELL:format(key), ns.Buffs.Item(key))
 end
 
 local function BuffRows()
@@ -825,9 +908,9 @@ local function AddBuffs(desc, list)
 end
 
 local function BuffMenu(owner)
-	local lists, classes, own = { world = {} }, {}, ns.char.class
+	local lists, classes = { world = {} }, {}
 	for key, b in pairs(ns.BuffData.buffs) do
-		local group = b.world and "world" or (not b.self or b.class == own) and b.class
+		local group = ns.Buffs.Offered(b) and (b.world and "world" or b.class)
 		if group then
 			if not lists[group] then
 				lists[group] = {}
@@ -846,17 +929,38 @@ local function BuffMenu(owner)
 		end
 		root:CreateDivider()
 		local mine, list = root:CreateButton(T.YOURS), {}
-		for _, b in ipairs(ns.Buffs.Current()) do list[#list + 1] = { id = b.key, name = b.name, icon = b.icon } end
+		for _, b in ipairs(ns.Buffs.Current()) do
+			list[#list + 1] = { id = b.key, name = WithItem(b.name, ns.Buffs.Item(b.key)), icon = b.icon }
+		end
 		mine:SetScrollMode(400)
 		AddBuffs(mine, list)
 		if #list == 0 then mine:SetEnabled(false) end
 	end)
 end
 
+local function FillBuff(b, e)
+	b.Icon:SetTexture(C_Spell.GetSpellTexture(e.id) or QUESTION)
+	b.Name:SetText(WithItem(e.name, e.item))
+end
+
+local function FindBuffs(box)
+	local text = box:GetText()
+	local ok = box:HasFocus() and box:IsTextValidForSearch(text)
+	ShowMatches(box, ok and ns.Search.Buffs(text, #box:GetButtons()) or {}, FillBuff)
+end
+
+local function PickBuff(b)
+	local id = b.data.id
+	f.buffBox:SetText("")
+	f.buffBox:Close()
+	if not HasBuff(id) then ns.Profiles.SetBuff(sel.pid, sel.mid, id, 0) end
+end
+
 local function BuildBuffs(p)
 	f.buffs, f.buffsEmpty = ListArea(p, BuffRow, T.NO_BUFFS)
+	f.buffBox = SearchBox(p, T.BUFF_HINT, FindBuffs, BuffEnter, PickBuff)
 	f.addBuff = Button(p, T.ADD_BUFF, 110)
-	f.addBuff:SetPoint("BOTTOMLEFT", 4, 2)
+	f.addBuff:SetPoint("LEFT", f.buffBox, "RIGHT", 6, 0)
 	f.addBuff:SetScript("OnClick", BuffMenu)
 end
 
@@ -1425,7 +1529,11 @@ local function Build()
 		C_Timer.After(0.2, function()
 			pending = false
 			Editor.Refresh()
+			if f.addBox:HasFocus() then FindItems(f.addBox) end
 		end)
+	end)
+	ns.On("BAG_UPDATE_DELAYED", function()
+		if f.addBox:HasFocus() then FindItems(f.addBox, true) end
 	end)
 end
 

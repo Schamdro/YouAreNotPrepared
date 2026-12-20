@@ -119,6 +119,30 @@ local function MyClass()
 	return ns.char and ns.char.class
 end
 
+-- What "Add buff" and the buff search offer: world buffs, class buffs and the self buffs of your class.
+function B.Offered(b)
+	return b.world or not b.self or b.class == MyClass()
+end
+
+-- A rank of a listed buff gives that buff's key.
+function B.Key(id)
+	return owner[id] or id
+end
+
+-- The first consumable that gives a buff which is not a listed one.
+local itemOf
+function B.Item(id)
+	if not itemOf then
+		local names = {}
+		for name, item in ns.ItemNames:gmatch("\n([^\t]*)\t(%d+)") do names[tonumber(item)] = name end
+		itemOf = {}
+		for aura, items in pairs(ns.ItemAuras) do
+			if not D.buffs[owner[aura] or aura] then itemOf[aura] = names[items[1]] end
+		end
+	end
+	return itemOf[id]
+end
+
 local function InCapital()
 	return ns.Loc.Capital() ~= nil
 end
