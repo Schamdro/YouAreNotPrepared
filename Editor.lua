@@ -18,6 +18,7 @@ local T = {
 	TALENTS = "Active with talents:",
 	ALSO = "Also used by: %s",
 	MODE = "Mode",
+	ACTIVE = "Active",
 	BASE = "Base",
 	BASE_TT = "Base is always active.",
 	NEW_MODE = "New mode",
@@ -82,7 +83,7 @@ local POINTS = {
 local f
 local sel = {}
 local pending = false
-local drag
+local drag, mark
 local tabs, cur = {}, "items"
 local sched, spans
 
@@ -176,9 +177,20 @@ local function ListArea(panel, init, hint, top)
 	return List(area, 24, init), empty
 end
 
+-- The row Editor.Show marked.
+local function Marked(e)
+	return mark ~= nil and mark.tab == cur and e.id == mark.id
+end
+
 local function Fill(box, empty, rows)
 	box:SetDataProvider(CreateDataProvider(rows), ScrollBoxConstants.RetainScrollPosition)
 	empty:SetShown(#rows == 0)
+	if not (mark and mark.scroll) then return end
+	mark.scroll = nil
+	-- A frame later, when a newly shown editor has its size.
+	C_Timer.After(0, function()
+		box:ScrollToElementDataByPredicate(Marked, ScrollBoxConstants.AlignNearest, 0, ScrollBoxConstants.NoScrollInterpolation)
+	end)
 end
 
 local function NameBox(parent, w)
@@ -689,6 +701,7 @@ local function ItemRow(row, e)
 		row:SetScript("OnReceiveDrag", RowDrop)
 	end
 	Bind(row, e)
+	row:SetHighlightLocked(Marked(e))
 	local head, member = e.id == nil, e.id ~= nil and e.gid ~= nil
 	row.icon:SetShown(not head)
 	row.icon:SetPoint("LEFT", member and 22 or 4, 0)
@@ -790,6 +803,7 @@ local function BuffRow(row, e)
 		row:SetScript("OnEnter", BuffEnter)
 	end
 	Bind(row, e)
+	row:SetHighlightLocked(Marked(e))
 	row.icon:SetTexture(C_Spell.GetSpellTexture(e.id) or QUESTION)
 	row.name:SetText(e.name)
 end
@@ -1101,6 +1115,10 @@ local function TalentClick(self)
 	if not ns.Profiles.Assign(sel.char, sel.pid, self.group, self:GetChecked()) then Editor.Refresh() end
 end
 
+local function ActiveClick(self)
+	if not ns.Profiles.SetModeActive(sel.pid, sel.mid, self:GetChecked(), sel.char) then Editor.Refresh() end
+end
+
 local function RefreshUse()
 	local P = ns.Profiles
 	local a = P.Assigned(sel.char)[sel.pid] or {}
@@ -1134,11 +1152,18 @@ local function SyncTabs()
 	end
 end
 
-local function TabEnter(b)
-	if not Off(b.tab) then return end
-	GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+local function BaseTip(owner)
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
 	GameTooltip:SetText(T.BASE_TT, 1, 1, 1, 1, true)
 	GameTooltip:Show()
+end
+
+local function TabEnter(b)
+	if Off(b.tab) then BaseTip(b) end
+end
+
+local function ActiveEnter(cb)
+	if not sel.mid then BaseTip(cb) end
 end
 
 local function TabClick(self)
@@ -1196,11 +1221,14 @@ function Editor.Refresh()
 
 	if sel.mid and not P.GetList(sel.pid, sel.mid) then sel.mid = nil end
 	SyncTabs()
+	if mark and (mark.pid ~= sel.pid or mark.mid ~= sel.mid or mark.tab ~= cur) then mark = nil end
 	f.charDD:GenerateMenu()
 	f.listDD:GenerateMenu()
 	RefreshUse()
 	f.renameMode:SetEnabled(sel.mid ~= nil)
 	f.delMode:SetEnabled(sel.mid ~= nil)
+	f.active:SetChecked(sel.mid == nil or P.IsModeActive(sel.pid, sel.mid, sel.char))
+	Shade(f.active, sel.mid ~= nil)
 	for _, t in ipairs(tabs) do
 		if t.key == cur and t.refresh then Call(t.refresh, t.panel, sel) end
 	end
@@ -1317,6 +1345,12 @@ local function BuildRight()
 	end)
 	f.listDD:SetPoint("TOPLEFT", 70, -86)
 
+	f.active = Check(r, T.ACTIVE, ActiveClick)
+	f.active:SetPoint("LEFT", f.listDD, "RIGHT", 8, 0)
+	f.active:SetMotionScriptsWhileDisabled(true)
+	f.active:SetScript("OnEnter", ActiveEnter)
+	f.active:SetScript("OnLeave", GameTooltip_Hide)
+
 	f.modeName = NameBox(r, 112)
 	f.modeName:SetPoint("TOPLEFT", 288, -117)
 
@@ -1326,7 +1360,9 @@ local function BuildRight()
 		local pid = sel.pid
 		Prompt(T.NEW_MODE, function(name)
 			local mid = ns.Profiles.CreateMode(pid, name)
-			if mid and sel.pid == pid then ListSet(mid) end
+			if not mid then return end
+			ns.Profiles.SetModeActive(pid, mid, true, sel.char)
+			if sel.pid == pid then ListSet(mid) end
 		end)
 	end)
 
@@ -1367,6 +1403,7 @@ local function Build()
 	f:RegisterForDrag("LeftButton")
 	f:SetScript("OnDragStart", function(self) self:StartMoving() end)
 	f:SetScript("OnDragStop", SavePlace)
+	f:HookScript("OnHide", function() mark = nil end)
 	f:Hide()
 	tinsert(UISpecialFrames, FRAME_NAME)
 	Place()
@@ -1398,6 +1435,17 @@ function Editor.Open()
 	f:Show()
 	f:Raise()
 	Editor.Refresh()
+end
+
+-- A list of a profile on the tab items or buffs, with the row of id marked until another profile, mode or tab is
+-- chosen or the editor closes.
+function Editor.Show(pid, mid, tab, id)
+	if not f then Build() end
+	sel.pid, sel.mid, cur = pid, mid, tab
+	mark = { pid = pid, mid = mid, tab = tab, id = id, scroll = true }
+	Disarm(f.delete)
+	Disarm(f.delMode)
+	Editor.Open()
 end
 
 function Editor.Toggle()

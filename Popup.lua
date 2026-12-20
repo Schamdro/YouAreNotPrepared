@@ -12,7 +12,7 @@ local L = {
 	MISSING = "Missing items (%d)",
 	BUFFS = "Missing buffs (%d)",
 	NO_SOURCE = "No known source",
-	NOT_NEAR = "No nearby source",
+	NOT_NEAR = "No nearby source (%d)",
 	KIND = { vendor = "Vendor", ah = "Auction", mail = "Mailbox", bank = "Bank", account = ACCOUNT, self = "Yourself",
 		capital = "Any capital city" },
 	TIP = { vendor = "Vendor: %s", ah = "Auction house: %s", mail = "Mailbox: %s", npc = "From %s", drop = "Drops from %s",
@@ -27,7 +27,8 @@ local L = {
 	LEFT = "Time left: %d min",
 	NEED = "Needed: %d min",
 	MINUTES = "%d/%d min",
-	CLICK = "Click to choose where to buy it.",
+	CLICK = "Click to show it in the profile editor.",
+	RIGHT_CLICK = "Right-click to choose where to buy it.",
 	TOTAL = "Total cost: %s",
 	YARDS = "%d yd",
 	SET = "Set waypoints",
@@ -202,7 +203,15 @@ local function Details(e)
 		GameTooltip:AddDoubleLine(a.name, Counts(L.PLACES, ", ", a.bags, a.bank, a.mail), 1, 1, 1, 1, 1, 1)
 	end
 	if s and s.pref then GameTooltip:AddLine(L.ALWAYS[s.pref], 0.1, 1, 0.1) end
-	if s and (s.orange or s.pref) then GameTooltip:AddLine(L.CLICK, 0.5, 0.5, 0.5) end
+end
+
+-- Group rows open and close, sample rows do nothing.
+local function ClickTip(e)
+	if e.group or e.sample then return end
+	if e.member then GameTooltip:AddLine(" ") end
+	GameTooltip:AddLine(L.CLICK, 0.5, 0.5, 0.5)
+	local s = e.src
+	if s and (s.orange or s.pref) then GameTooltip:AddLine(L.RIGHT_CLICK, 0.5, 0.5, 0.5) end
 end
 
 local function BuffTip(e)
@@ -230,6 +239,7 @@ local function RowEnter(row)
 		SetItem(e.id)
 		if not e.member then Details(e) end
 	end
+	ClickTip(e)
 	GameTooltip:Show()
 end
 
@@ -242,21 +252,40 @@ local function OptClick(e)
 	Popup.Refresh()
 end
 
-local function RowClick(row)
+-- The profile editor at the list the row comes from; e.member is the name of the row's group.
+local function ShowInEditor(e)
+	local P = ns.Profiles
+	if e.buff then
+		local pid, mid = P.BuffListOf(e.key)
+		if pid then ns.Editor.Show(pid, mid, "buffs", e.key) end
+	else
+		local pid, mid = P.ListOf(e.id, e.member)
+		if pid then ns.Editor.Show(pid, mid, "items", e.id) end
+	end
+end
+
+local function RowClick(row, button)
 	local e = row.entry
-	if not e or e.sub or e.sample or e.buff then return end
+	if not e or e.sub or e.sample then return end
+	if button == "RightButton" then
+		local s = e.src
+		if s and (s.orange or s.pref) then
+			openRows[e.id] = not openRows[e.id]
+			Popup.Refresh()
+		end
+		return
+	end
 	if e.opt then return OptClick(e) end
 	if e.group then
 		openGroups[e.name] = not openGroups[e.name]
 		return Popup.Refresh()
 	end
-	local _, link = ItemData(e.id)
-	if link and HandleModifiedItemClick(link) then return end
-	local s = e.src
-	if s and (s.orange or s.pref) then
-		openRows[e.id] = not openRows[e.id]
-		Popup.Refresh()
+	if not e.buff then
+		local _, link = ItemData(e.id)
+		if link and HandleModifiedItemClick(link) then return end
 	end
+	if IsModifiedClick() then return end
+	ShowInEditor(e)
 end
 
 local function Text(row, width, justify)
@@ -325,14 +354,14 @@ local function InitRow(row, e)
 		row.check:SetPoint("LEFT", row, "LEFT", 20, 0)
 		row.check:SetScript("OnClick", function(self) OptClick(self:GetParent().entry) end)
 		row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-		row:RegisterForClicks("LeftButtonUp")
+		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		row:SetScript("OnEnter", RowEnter)
 		row:SetScript("OnLeave", RowLeave)
 		row:SetScript("OnClick", RowClick)
 	end
 	row.entry = e
 	local full = not (e.sub or e.opt)
-	local left = e.opt and 44 or e.group and 38 or e.member and 42 or 22
+	local left = e.sub and 2 or e.opt and 44 or e.group and 38 or e.member and 42 or 22
 	row:EnableMouse(not e.sub)
 	row.icon:SetShown(full)
 	row.icon:SetPoint("LEFT", row, "LEFT", e.member and 22 or 2, 0)
@@ -345,7 +374,7 @@ local function InitRow(row, e)
 	row.name:SetWidth(full and NAME_W + 22 - left or e.opt and NAME_W + COUNT_W or W - 80)
 	if e.sub then
 		row.name:SetText(e.text)
-		Color(row.name, GREY)
+		Color(row.name, GOLD)
 	elseif e.opt then
 		row.check:SetChecked(e.checked)
 		row.name:SetText(L.ALWAYS[e.opt])
@@ -644,7 +673,7 @@ local function Rows(entries, m, x, y, area)
 	local function Add(e)
 		out[#out + 1] = e
 		if e.group and openGroups[e.name] then
-			for _, id in ipairs(e.items) do out[#out + 1] = { member = true, id = id, grey = e.grey } end
+			for _, id in ipairs(e.items) do out[#out + 1] = { member = e.name, id = id, grey = e.grey } end
 		end
 		local s = e.src
 		if openRows[e.id] and s and (s.orange or s.pref) then
@@ -655,7 +684,7 @@ local function Rows(entries, m, x, y, area)
 	for _, e in ipairs(first) do Add(e) end
 	for _, e in ipairs(near) do Add(e) end
 	if #far > 0 then
-		out[#out + 1] = { sub = true, text = L.NOT_NEAR }
+		out[#out + 1] = { sub = true, text = L.NOT_NEAR:format(#far) }
 		for _, e in ipairs(far) do Add(e) end
 	end
 	return out
@@ -791,7 +820,7 @@ function Popup.Show(r, i)
 	if not frame then Build() end
 	reason, info = r, i
 	local was = frame:IsShown()
-	if not was then open, openRows = {}, {} end
+	if not was then open, openRows, openGroups = { [frame.items] = true, [frame.buffs] = true }, {}, {} end
 	Popup.Refresh()
 	if not was then
 		frame:Show()
@@ -814,11 +843,12 @@ function Popup.Test()
 	end
 	if not frame then Build() end
 	test = true
+	open = { [frame.items] = true, [frame.buffs] = true }
 	if frame:IsShown() then
 		Popup.Refresh()
 		Voice()
 	else
-		reason, info, open, openRows = nil, nil, {}, {}
+		reason, info, openRows, openGroups = nil, nil, {}, {}
 		Popup.Refresh()
 		frame:Show()
 		Voice()

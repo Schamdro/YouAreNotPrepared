@@ -57,6 +57,7 @@ local POPUPS = { "BUYOUT_AUCTION", "BID_AUCTION", "PURCHASE_AUCTION_UNIQUE" }
 local SORTS = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local WHITE, GREY, RED, ORANGE, GREEN = { 1, 1, 1 }, { 0.5, 0.5, 0.5 }, { 1, 0.3, 0.3 }, { 1, 0.6, 0 }, { 0.3, 1, 0.3 }
+local GOLD = { 1, 0.82, 0 }
 local BACKDROP = {
 	bgFile = "Interface\\Buttons\\WHITE8X8",
 	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -262,7 +263,6 @@ local function InitRow(row, e)
 		row.icon:SetPoint("LEFT", row, "LEFT", 2, 0)
 		row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 		row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		row.name:SetPoint("LEFT", row, "LEFT", 22, 0)
 		row.name:SetWidth(NAME_W)
 		row.name:SetJustifyH("LEFT")
 		row.name:SetWordWrap(false)
@@ -288,13 +288,14 @@ local function InitRow(row, e)
 	row.entry = e
 	row:EnableMouse(not e.sub)
 	row.icon:SetShown(not e.sub)
+	row.name:SetPoint("LEFT", row, "LEFT", e.sub and 2 or 22, 0)
 	row.cost:ClearAllPoints()
 	row.cost:SetPoint("RIGHT", row, "RIGHT", e.button and -(BTN_W + 6) or -2, 0)
 	row.buy:SetShown(e.button == true)
 	row.buy:SetEnabled(e.button == true and CanBuy())
 	if e.sub then
 		row.name:SetText(e.open > 0 and L.TOP_UP_PART:format(e.open) or L.TOP_UP)
-		row.name:SetTextColor(GREY[1], GREY[2], GREY[3])
+		row.name:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
 		row.count:SetText("")
 		row.cost:SetText(ns.Money(e.cost))
 		row.cost:SetTextColor(GREY[1], GREY[2], GREY[3])

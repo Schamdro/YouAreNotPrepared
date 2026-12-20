@@ -542,10 +542,14 @@ function P.Active()
 	return out
 end
 
-function P.SetModeActive(pid, mid, on)
-	local p = ns.db.profiles[pid]
-	if not p or not p.modes[mid] then return false end
-	local modes = ns.char.modes
+local function CharModes(charKey)
+	local c = ns.db.chars[charKey or ns.charKey]
+	return c and c.modes
+end
+
+function P.SetModeActive(pid, mid, on, charKey)
+	local p, modes = ns.db.profiles[pid], CharModes(charKey)
+	if not p or not p.modes[mid] or not modes then return false end
 	if on then
 		modes[pid] = modes[pid] or {}
 		modes[pid][mid] = true
@@ -557,8 +561,9 @@ function P.SetModeActive(pid, mid, on)
 	return true
 end
 
-function P.IsModeActive(pid, mid)
-	local set = ns.char.modes[pid]
+function P.IsModeActive(pid, mid, charKey)
+	local modes = CharModes(charKey)
+	local set = modes and modes[pid]
 	return set and set[mid] == true or false
 end
 
@@ -654,6 +659,42 @@ function P.RequiredBuffs()
 		end
 	end
 	return out
+end
+
+-- In the editor's order, the first counting list that holds a popup row and whose own alarm or minimum is not met,
+-- else the first that holds it: its pid and mid.
+local function First(test)
+	local first
+	for _, e in ipairs(P.ActiveLists()) do
+		local holds, short = test(e.list)
+		if holds and short then return e.pid, e.mid end
+		if holds and not first then first = e end
+	end
+	if first then return first.pid, first.mid end
+end
+
+local function Bags(ids)
+	local n = 0
+	for id in pairs(ids) do n = n + (C_Item.GetItemCount(id) or 0) end
+	return n
+end
+
+-- An item as Totals counts it, or with group an item of the group of that name.
+function P.ListOf(itemID, group)
+	return First(function(list)
+		for _, g in pairs(list.groups) do
+			if g.items[itemID] then return g.name == group, g.alarm > Bags(g.items) end
+		end
+		local n = list.items[itemID]
+		return n ~= nil and not group, n ~= nil and n > (C_Item.GetItemCount(itemID) or 0)
+	end)
+end
+
+function P.BuffListOf(key)
+	return First(function(list)
+		local min = list.buffs[key]
+		return min ~= nil, min ~= nil and not ns.Buffs.Has(key, min)
+	end)
 end
 
 function P.RaidLists(charKey)
