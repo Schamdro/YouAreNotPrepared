@@ -613,8 +613,11 @@ local function InSet(e, set)
 end
 
 local function Nearby(e, m, x, y)
+	local S, range = ns.Sources, Opt().range
+	if e.bank + e.account > 0 and S.Near("bank", m, x, y, range)[1] then return true end
+	if e.mail > 0 and S.Near("mail", m, x, y, range)[1] then return true end
 	for _, id in ipairs(e.items) do
-		if ns.Sources.HasNearby(id, m, x, y, Opt().range) then return true end
+		if S.HasNearby(id, m, x, y, range) then return true end
 	end
 	return false
 end
