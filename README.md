@@ -12,13 +12,13 @@ An addon for **WoW Forever** (Interface 16001). You keep profiles of the items y
 The profile editor creates, renames, copies and deletes profiles. Delete needs a second click.
 
 - **Use on:** choose a character and tick "Primary", "Secondary" or both under "Active with talents". A character uses every profile that is ticked for its current talents. The line "Also used by" shows the other characters that use the selected profile.
-- **Lists:** each profile has a base list and can have modes. Choose one in the List dropdown; the tabs Items, Buffs, Schedule and Triggers show that list.
+- **Base and modes:** each profile has Base and can have modes. Choose one in the Mode dropdown; the tabs Items, Buffs, Schedule and Triggers show it. Base is always active, so its Schedule and Triggers tabs are off: timeframes, triggers and raids belong to modes.
 - **Items:** add items by item id, by shift-clicking an item, or by dragging it from your bags onto the list. Then set the count you want in your bags. Only your bags count; the popup shows what is in your bank, the Account Bank, your mailbox and on your other characters.
 - **Buffs:** "Add buff" offers the world buffs, the buffs of each class and the buffs you have right now. Each buff has a minimum in minutes: with less time left it counts as missing. 0 means any time left.
-- **Schedule:** with "Timeframe" ticked, the list counts only within that time, every week on the ticked days or once on a date, by your computer's clock. Below, tick the raids the list prepares you for (see Raids).
-- **Triggers:** extra moments when this list warns (see List triggers).
-- **Modes:** a mode is an extra list inside a profile. Create modes in the editor, then turn them on or off for the current character in the Modes submenu of the minimap menu. The items and buffs of active modes count together with the base list. A mode with a timeframe counts only while it is turned on and inside its timeframe.
-- **Items in several lists:** when an item is in more than one active list, its counts add up. With the setting "Take the highest", the highest count wins instead. For a buff in several lists, the highest minimum counts.
+- **Schedule:** with "Timeframe" ticked, the mode counts only while one of its time spans is open, by your computer's clock. Each span has its own tab: every week on the ticked days or once on a date, with a From and To time. "+" adds a span and "Delete span" removes the selected one. Below, tick the raids the mode prepares you for (see Raids).
+- **Triggers:** when this mode warns, and what turns it off (see Mode triggers).
+- **Modes:** a mode is an extra set of items and buffs inside a profile. "New mode" asks for its name. Turn modes on or off for the current character in the Modes submenu of the minimap menu. The items and buffs of active modes count together with Base. A mode with a timeframe counts only while it is turned on and inside its timeframe.
+- **Items in several lists:** when an item is in more than one active list (Base or a mode), its counts add up. With the setting "Take the highest", the highest count wins instead. For a buff in several lists, the highest minimum counts.
 
 ### Buffs
 
@@ -41,15 +41,17 @@ The popup appears when one of these starts, and not again while it lasts:
 - Moving away from a vendor that sells a missing item, farther than the "Leaving distance" setting, 50 yards by default (on by default). Not while on a flight path or dead.
 - About to teleport away while within the leaving distance of a vendor that sells a missing item (on by default): starting a teleport, portal or hearthstone cast, using a teleport item, getting a summon, or pointing the mouse at a portal or teleport device. Walk-in portals, instance entrances and teleports offered by NPCs give no warning.
 - A group member who can give you a missing class buff, or an item their class makes, comes within the nearby range (on by default).
-- One of the list triggers below.
+- One of the mode triggers below.
 
 For the flight master, the vendor you leave and teleports, the items sold there come first in the list.
 
-"Near" means within the "Nearby range" setting, 30 yards by default. Nothing missing means no popup; missing buffs count as missing too. Inside instances only the class buff trigger and the list triggers work. Other characters count with the place where you last played them, and only characters of the same faction count.
+"Near" means within the "Nearby range" setting, 30 yards by default. Nothing missing means no popup; missing buffs count as missing too. Inside instances only the class buff trigger and the mode triggers work. Other characters count with the place where you last played them, and only characters of the same faction count.
 
-### List triggers
+### Mode triggers
 
-In the Triggers tab you can tick when a list warns: "In area" and "Leaving area" with a zone or instance and its sub areas, "Group member in area", "In a group", "In a raid group", "In a raid instance", "Ready check" and "Timeframe starts". "Warn when" sets whether all ticked options must hold or any one of them is enough. The popup then shows everything that is missing, with a line that names the list and the reason. A group member's sub area comes from their position, which the game gives only outside instances.
+In the Triggers tab of a mode you can tick when it warns: "In area" and "Leaving area" with one or more zones or instances and their sub areas, "Group member in area", "In a group", "In a raid group", "In a raid instance", "Ready check" and "Timeframe starts". "Warn when" sets whether all ticked options must hold (All) or any one of them is enough (Any). The popup then shows everything that is missing, with a line that names the mode and the reason. A group member's sub area comes from their position, which the game gives only outside instances.
+
+"+" next to the tabs adds a trigger tab and "Delete tab" removes the selected one. With several tabs the mode warns only when all its All and Any tabs hold at the same moment. A None tab turns the mode off while one of its ticked options is true: its items and buffs leave the popup, the buy windows and the minimap tooltip, as if the mode were turned off. Turning off or back on this way never opens the popup by itself. "Leaving area", "Ready check" and "Timeframe starts" are not available in a None tab.
 
 ### The popup
 
@@ -69,7 +71,7 @@ Near a vendor that sells missing items, a small window lists what to buy there w
 
 ### Raids
 
-At login on a max-level character, a window lists the raids that no list of this character is set up for this week: Onyxia's Lair, Hyjal Summit, The Barrow Deeps and any other raid you are saved to. A list counts for a raid when the raid is ticked in its Schedule tab and its timeframe, if it has one, falls in this raid week. Each row has a Mute menu: until tomorrow, until the weekly reset, or until you turn the raid on again in the settings. "Open Profile" opens the profile editor. "Never show this again" turns the warning off; the settings turn it back on.
+At login on a max-level character, a window lists the raids that no mode of this character is set up for this week: Onyxia's Lair, Hyjal Summit, The Barrow Deeps and any other raid you are saved to. A mode counts for a raid when the raid is ticked in its Schedule tab and its timeframe, if it has one, has a time span in this raid week. Each row has a Mute menu: until tomorrow, until the weekly reset, or until you turn the raid on again in the settings. "Open Profile" opens the profile editor. "Never show this again" turns the warning off; the settings turn it back on.
 
 ### Sources and prices
 

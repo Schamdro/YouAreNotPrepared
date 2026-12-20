@@ -90,3 +90,10 @@ function Area.Match(opt, zone, sub)
 	if not opt.off or next(opt.off) == nil then return true end
 	return sub ~= nil and not opt.off[sub]
 end
+
+-- The first of the areas that matches the place, or nil.
+function Area.Find(areas, zone, sub)
+	for _, opt in ipairs(areas) do
+		if Area.Match(opt, zone, sub) then return opt end
+	end
+end

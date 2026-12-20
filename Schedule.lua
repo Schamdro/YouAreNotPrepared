@@ -18,30 +18,39 @@ local function At(d, minute, offset)
 	return time({ year = d.year, month = d.month, day = d.day + offset, hour = math.floor(minute / 60), min = minute % 60, sec = 0 })
 end
 
-local function OnDay(t, d)
-	if t.kind == "once" then
-		local x = t.date
+local function OnDay(s, d)
+	if s.kind == "once" then
+		local x = s.date
 		return x ~= nil and x.y == d.year and x.m == d.month and x.d == d.day
 	end
-	return t.days[d.wday] == true
+	return s.days[d.wday] == true
+end
+
+local function SpanOpen(s, d)
+	local m, over = d.hour * 60 + d.min, s.to <= s.from
+	if OnDay(s, d) and m >= s.from and (over or m < s.to) then return true end
+	return over and m < s.to and OnDay(s, Day(d, -1))
 end
 
 function S.IsOpen(t, now)
 	if not t or not t.on then return true end
 	local d = date("*t", now or time())
-	local m, over = d.hour * 60 + d.min, t.to <= t.from
-	if OnDay(t, d) and m >= t.from and (over or m < t.to) then return true end
-	return over and m < t.to and OnDay(t, Day(d, -1))
+	for _, s in ipairs(t.spans) do
+		if SpanOpen(s, d) then return true end
+	end
+	return false
 end
 
 local function NextChange(t, now)
 	local d, soon = date("*t", now), nil
-	local over = t.to <= t.from and 1 or 0
 	for i = -1, 7 do
 		local day = Day(d, i)
-		if OnDay(t, day) then
-			for _, at in ipairs({ At(day, t.from, 0), At(day, t.to, over) }) do
-				if at > now and (not soon or at < soon) then soon = at end
+		for _, s in ipairs(t.spans) do
+			if OnDay(s, day) then
+				local over = s.to <= s.from and 1 or 0
+				for _, at in ipairs({ At(day, s.from, 0), At(day, s.to, over) }) do
+					if at > now and (not soon or at < soon) then soon = at end
+				end
 			end
 		end
 	end
@@ -53,36 +62,49 @@ function S.WeekBounds()
 	return stop - 604800, stop
 end
 
-function S.UsedThisWeek(t)
-	if not t or not t.on then return true end
-	if t.kind ~= "once" then return next(t.days) ~= nil end
-	local x = t.date
+local function Used(s)
+	if s.kind ~= "once" then return next(s.days) ~= nil end
+	local x = s.date
 	if not x then return false end
 	local start, stop = S.WeekBounds()
-	local at = At({ year = x.y, month = x.m, day = x.d }, t.from, 0)
+	local at = At({ year = x.y, month = x.m, day = x.d }, s.from, 0)
 	return at >= start and at < stop
+end
+
+function S.UsedThisWeek(t)
+	if not t or not t.on then return true end
+	for _, s in ipairs(t.spans) do
+		if Used(s) then return true end
+	end
+	return false
 end
 
 local function Clock(m)
 	return ("%02d:%02d"):format(math.floor(m / 60), m % 60)
 end
 
-function S.Text(t)
-	if not t or not t.on then return "" end
+local function SpanText(s)
 	local when
-	if t.kind == "once" then
-		local x = t.date
+	if s.kind == "once" then
+		local x = s.date
 		if not x then return T.NEVER end
 		when = ("%d-%02d-%02d"):format(x.y, x.m, x.d)
 	else
 		local names = {}
 		for _, w in ipairs(WEEK) do
-			if t.days[w] then names[#names + 1] = T.DAYS[w] end
+			if s.days[w] then names[#names + 1] = T.DAYS[w] end
 		end
 		if #names == 0 then return T.NEVER end
 		when = #names == 7 and T.EVERY_DAY or table.concat(names, ", ")
 	end
-	return when .. " " .. Clock(t.from) .. "-" .. Clock(t.to)
+	return when .. " " .. Clock(s.from) .. "-" .. Clock(s.to)
+end
+
+function S.Text(t)
+	if not t or not t.on then return "" end
+	local out = {}
+	for i, s in ipairs(t.spans) do out[i] = SpanText(s) end
+	return table.concat(out, "; ")
 end
 
 local seen, timer = {}, nil
@@ -90,9 +112,7 @@ local seen, timer = {}, nil
 local function Lists()
 	local P, out = ns.Profiles, {}
 	for _, pid in ipairs(P.Active()) do
-		local p = P.Get(pid)
-		if p.time and p.time.on then out[#out + 1] = { pid = pid, t = p.time } end
-		for mid, m in pairs(p.modes) do
+		for mid, m in pairs(P.Get(pid).modes) do
 			if m.time and m.time.on and P.IsModeActive(pid, mid) then out[#out + 1] = { pid = pid, mid = mid, t = m.time } end
 		end
 	end
@@ -106,7 +126,7 @@ local function Update()
 	timer = nil
 	local now, state, started, flipped, soon = time(), {}, {}, false, nil
 	for _, e in ipairs(Lists()) do
-		local key = e.pid .. ":" .. (e.mid or 0)
+		local key = e.pid .. ":" .. e.mid
 		local open, old = S.IsOpen(e.t, now), seen[key]
 		state[key] = { t = e.t, open = open }
 		if old and old.t == e.t and old.open ~= open then

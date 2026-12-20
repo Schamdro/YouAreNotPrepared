@@ -11,6 +11,7 @@ local T = {
 local FIELDS = { "items", "buffs", "time", "raids", "trig" }
 local OPTS = { "area", "leave", "member" }
 local FLAGS = { "group", "raidGroup", "raid", "ready", "start" }
+local MODES = { all = true, any = true, none = true }
 
 local function Changed()
 	ns.Fire("YANP_NEEDS_CHANGED")
@@ -93,14 +94,21 @@ local function CleanDate(x)
 	return { y = t.year, m = t.month, d = t.day }
 end
 
-local function CleanTime(t)
-	if type(t) ~= "table" then return nil end
+local function CleanSpan(s)
+	if type(s) ~= "table" then return nil end
 	local days = {}
 	for w = 1, 7 do
-		if type(t.days) == "table" and t.days[w] then days[w] = true end
+		if type(s.days) == "table" and s.days[w] then days[w] = true end
 	end
-	return { on = t.on ~= false, kind = t.kind == "once" and "once" or "weekly", days = days,
-		date = CleanDate(t.date), from = Minute(t.from), to = Minute(t.to) }
+	return { kind = s.kind == "once" and "once" or "weekly", days = days, date = CleanDate(s.date),
+		from = Minute(s.from), to = Minute(s.to) }
+end
+
+local function CleanTime(t)
+	if type(t) ~= "table" then return nil end
+	local spans = {}
+	for _, s in ipairs(type(t.spans) == "table" and t.spans or { t }) do spans[#spans + 1] = CleanSpan(s) end
+	return { on = t.on ~= false, spans = spans }
 end
 
 local function CleanOpt(o)
@@ -114,29 +122,51 @@ local function CleanOpt(o)
 	return { zone = o.zone, off = off }
 end
 
-local function CleanTrig(t)
-	if type(t) ~= "table" then return nil end
-	local out = { any = t.any == true }
-	local used = out.any
-	for _, k in ipairs(OPTS) do
-		out[k] = CleanOpt(t[k])
-		used = used or out[k] ~= nil
-	end
-	for _, k in ipairs(FLAGS) do
-		if t[k] then
-			out[k] = true
-			used = true
+local function CleanAreas(list)
+	if type(list) ~= "table" then return nil end
+	local out, seen = {}, {}
+	for _, o in ipairs(list) do
+		o = CleanOpt(o)
+		if o and not seen[o.zone] then
+			seen[o.zone] = true
+			out[#out + 1] = o
 		end
 	end
-	return used and out or nil
+	return out[1] and out or nil
 end
 
-local function CleanList(l)
+local function CleanTab(t)
+	if type(t) ~= "table" then return nil end
+	local tab = { mode = MODES[t.mode] and t.mode or "all" }
+	for _, k in ipairs(OPTS) do tab[k] = CleanAreas(t[k]) end
+	for _, k in ipairs(FLAGS) do
+		if t[k] then tab[k] = true end
+	end
+	if tab.mode == "none" then tab.leave, tab.ready, tab.start = nil, nil, nil end
+	return tab
+end
+
+local function CleanTrig(t)
+	if type(t) ~= "table" then return nil end
+	if t[1] == nil and next(t) ~= nil then
+		local tab = { mode = t.any == true and "any" or "all" }
+		for _, k in ipairs(OPTS) do tab[k] = { t[k] } end
+		for _, k in ipairs(FLAGS) do tab[k] = t[k] end
+		t = { tab }
+	end
+	local out = {}
+	for _, tab in ipairs(t) do out[#out + 1] = CleanTab(tab) end
+	return out[1] and out or nil
+end
+
+local function CleanList(l, base)
 	l.items = CleanItems(l.items)
 	l.buffs = CleanBuffs(l.buffs)
-	l.raids = CleanRaids(l.raids)
-	l.time = CleanTime(l.time)
-	l.trig = CleanTrig(l.trig)
+	if base then
+		l.raids, l.time, l.trig = {}, nil, nil
+	else
+		l.raids, l.time, l.trig = CleanRaids(l.raids), CleanTime(l.time), CleanTrig(l.trig)
+	end
 end
 
 local function CleanAssign(a, profiles)
@@ -171,7 +201,7 @@ local function Repair()
 		else
 			top = math.max(top, pid)
 			p.name = CleanName(p.name, T.NEW_PROFILE)
-			CleanList(p)
+			CleanList(p, true)
 			if type(p.modes) ~= "table" then p.modes = {} end
 			for mid, m in pairs(p.modes) do
 				if type(mid) ~= "number" or type(m) ~= "table" then
@@ -331,7 +361,7 @@ function P.SetBuff(pid, mid, key, minutes)
 end
 
 function P.SetRaid(pid, mid, mapID, on)
-	local list = P.GetList(pid, mid)
+	local list = mid and P.GetList(pid, mid)
 	if not list or not IsId(mapID) then return false end
 	list.raids[mapID] = on and true or nil
 	Changed()
@@ -339,7 +369,7 @@ function P.SetRaid(pid, mid, mapID, on)
 end
 
 local function Store(pid, mid, key, value)
-	local list = P.GetList(pid, mid)
+	local list = mid and P.GetList(pid, mid)
 	if not list then return false end
 	list[key] = value
 	Changed()
@@ -400,20 +430,21 @@ function P.IsModeActive(pid, mid)
 	return set and set[mid] == true or false
 end
 
-function P.Counts(pid, mid)
+function P.Counts(pid, mid, ignoreGate)
 	local list, set = P.GetList(pid, mid), ns.char.assign[pid]
 	if not list or not set or not set[ns.SpecGroup()] then return false end
-	if mid ~= nil and not P.IsModeActive(pid, mid) then return false end
-	return ns.Schedule.IsOpen(list.time)
+	if mid == nil then return true end
+	if not P.IsModeActive(pid, mid) or not ns.Schedule.IsOpen(list.time) then return false end
+	return ignoreGate or not ns.Triggers.Blocked(pid, mid)
 end
 
-function P.ActiveLists()
+function P.ActiveLists(ignoreGate)
 	local out = {}
 	for _, pid in ipairs(P.Active()) do
 		local p = ns.db.profiles[pid]
-		if P.Counts(pid) then out[#out + 1] = { pid = pid, list = p, name = p.name } end
+		out[#out + 1] = { pid = pid, list = p, name = p.name }
 		for _, m in ipairs(Sorted(p.modes)) do
-			if P.Counts(pid, m.id) then out[#out + 1] = { pid = pid, mid = m.id, list = p.modes[m.id], name = m.name } end
+			if P.Counts(pid, m.id, ignoreGate) then out[#out + 1] = { pid = pid, mid = m.id, list = p.modes[m.id], name = m.name } end
 		end
 	end
 	return out
@@ -442,16 +473,12 @@ end
 
 function P.RaidLists(charKey)
 	local out, c = {}, ns.db.chars[charKey]
-	local function Add(list)
-		if ns.Schedule.UsedThisWeek(list.time) then
-			for id in pairs(list.raids) do out[id] = true end
-		end
-	end
 	for pid in pairs(c and c.assign or {}) do
 		local p = ns.db.profiles[pid]
-		if p then
-			Add(p)
-			for _, m in pairs(p.modes) do Add(m) end
+		for _, m in pairs(p and p.modes or {}) do
+			if ns.Schedule.UsedThisWeek(m.time) then
+				for id in pairs(m.raids) do out[id] = true end
+			end
 		end
 	end
 	return out

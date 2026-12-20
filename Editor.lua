@@ -17,8 +17,9 @@ local T = {
 	USE_ON = "Use on",
 	TALENTS = "Active with talents:",
 	ALSO = "Also used by: %s",
-	LIST = "List",
-	BASE = "Base list",
+	MODE = "Mode",
+	BASE = "Base",
+	BASE_TT = "Base is always active.",
 	NEW_MODE = "New mode",
 	DELETE_MODE = "Delete mode",
 	ITEMS = "Items",
@@ -31,7 +32,7 @@ local T = {
 	REMOVE = "Remove",
 	BUFFS = "Buffs",
 	ADD_BUFF = "Add buff",
-	NO_BUFFS = "No buffs in this list.",
+	NO_BUFFS = "No buffs here.",
 	MIN = "min",
 	MIN_TT = "Least time left in minutes that still counts. 0 means any.",
 	SPELL = "Spell %d",
@@ -39,22 +40,26 @@ local T = {
 	YOURS = "Your buffs",
 	SCHEDULE = "Schedule",
 	TIMEFRAME = "Timeframe",
-	TIMEFRAME_TT = "The list counts only within this time, by your computer's clock. A mode still has to be turned on.",
+	TIMEFRAME_TT = "This mode counts only while one of its time spans is open, by your computer's clock. It still has to be turned on.",
 	WEEKLY = "Every week",
+	WEEKLY_TAB = "Weekly",
 	ONCE = "Once",
+	ADD_SPAN = "Add a time span",
+	DELETE_SPAN = "Delete span",
 	FROM = "From",
 	TO = "To",
 	RAIDS = "Raids",
-	RAID_TT = "Raids this list prepares you for. At login you are warned about raids with no list this week.",
+	RAID_TT = "Raids this mode prepares you for. At login you are warned about raids with no mode this week.",
 	DAYS = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" },
 	MONTHS = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
 		"November", "December" },
 }
 
 local FRAME_NAME = "YouAreNotPreparedEditor"
-local NEW_NAME = "YouAreNotPreparedNewProfile"
+local DIALOG_NAME = "YouAreNotPreparedNameDialog"
 local W, H = 700, 560
 local COLUMN = 229
+local SUB_MAX = 6
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local HIGHLIGHT = "Interface\\QuestFrame\\UI-QuestTitleHighlight"
 local WEEK = { 2, 3, 4, 5, 6, 7, 1 }
@@ -67,7 +72,7 @@ local f
 local sel = {}
 local pending = false
 local tabs, cur = {}, "items"
-local sched
+local sched, spans
 
 local function Call(fn, ...)
 	local ok, err = pcall(fn, ...)
@@ -210,6 +215,70 @@ local function Confirm(b, key, fn)
 	C_Timer.After(4, function()
 		if b.token == token then Disarm(b) end
 	end)
+end
+
+local function SubClick(b)
+	PlaySound(SOUNDKIT.IG_CHARACTER_INFO_TAB)
+	b.row.sel = b.index
+	Disarm(b.row.del)
+	Editor.Refresh()
+end
+
+-- A row of small tabs hanging on box, with "+" after the last tab and a delete button in the box.
+function Editor.SubTabs(box, addTip, delText, add, remove)
+	local parent = box:GetParent()
+	parent.tabPadding, parent.minTabWidth = 6, 70
+	local row = { box = box, tabs = {}, sel = 1, count = 0 }
+	row.plus = Button(parent, "+", 24)
+	Tip(row.plus, addTip)
+	row.plus:SetScript("OnClick", function()
+		Disarm(row.del)
+		row.sel = row.count + 1
+		add()
+	end)
+	row.del = Button(box, delText, 96)
+	row.del:SetPoint("BOTTOMRIGHT", -6, 6)
+	row.del:SetScript("OnClick", function(self)
+		local i = row.sel
+		Confirm(self, row.key .. ":" .. i, function() remove(i) end)
+	end)
+	return row
+end
+
+-- One tab per word, numbered when a word repeats.
+function Editor.SyncSubTabs(row, words, locked)
+	local key = sel.pid .. ":" .. (sel.mid or 0)
+	if row.key ~= key then
+		row.key, row.sel = key, 1
+		Disarm(row.del)
+	end
+	row.count = #words
+	row.sel = math.min(row.sel, row.count)
+	local parent, seen = row.box:GetParent(), {}
+	for i, word in ipairs(words) do
+		local b = row.tabs[i]
+		if not b then
+			b = CreateFrame("Button", nil, parent, "PanelTopTabButtonTemplate")
+			b:SetScale(0.85)
+			b.row, b.index = row, i
+			b:SetScript("OnClick", SubClick)
+			if i == 1 then
+				b:SetPoint("BOTTOMLEFT", row.box, "TOPLEFT", 8, 0)
+			else
+				b:SetPoint("LEFT", row.tabs[i - 1], "RIGHT", 2, 0)
+			end
+			row.tabs[i] = b
+		end
+		seen[word] = (seen[word] or 0) + 1
+		b:SetText(seen[word] > 1 and word .. " " .. seen[word] or word)
+		PanelTemplates_TabResize(b, parent.tabPadding, nil, parent.minTabWidth)
+		if i == row.sel then PanelTemplates_SelectTab(b) else PanelTemplates_DeselectTab(b) end
+		b:Show()
+	end
+	for i = row.count + 1, #row.tabs do row.tabs[i]:Hide() end
+	row.plus:SetPoint("LEFT", row.tabs[row.count], "RIGHT", 4, 0)
+	row.plus:SetEnabled(not locked and row.count < SUB_MAX)
+	row.del:SetEnabled(not locked and row.count > 1)
 end
 
 local function CurList()
@@ -502,19 +571,38 @@ local function RefreshBuffs()
 	Fill(f.buffs, f.buffsEmpty, BuffRows())
 end
 
-local function LoadTime(t)
-	t = t and CopyTable(t) or {}
+local function LoadSpan(s)
 	local now = date("*t")
-	t.on = t.on == true
-	t.kind = t.kind == "once" and "once" or "weekly"
-	t.days = t.days or {}
-	t.date = t.date or { y = now.year, m = now.month, d = now.day }
-	t.from, t.to = t.from or 0, t.to or 0
-	return t
+	s.kind = s.kind == "once" and "once" or "weekly"
+	s.days = s.days or {}
+	s.date = s.date or { y = now.year, m = now.month, d = now.day }
+	s.from, s.to = s.from or 0, s.to or 0
+	return s
+end
+
+local function LoadTime(t)
+	local out = { on = t ~= nil and t.on == true, spans = {} }
+	for i, s in ipairs(t and t.spans or {}) do out.spans[i] = LoadSpan(CopyTable(s)) end
+	if not out.spans[1] then out.spans[1] = LoadSpan({}) end
+	return out
+end
+
+local function Span()
+	return sched.spans[spans.sel]
 end
 
 local function SaveTime()
 	ns.Profiles.SetTime(sel.pid, sel.mid, sched)
+end
+
+local function AddSpan()
+	sched.spans[#sched.spans + 1] = LoadSpan({})
+	SaveTime()
+end
+
+local function RemoveSpan(i)
+	table.remove(sched.spans, i)
+	SaveTime()
 end
 
 local function DaysIn(y, m)
@@ -528,29 +616,30 @@ local function TimeframeClick(self)
 end
 
 local function KindClick(self)
-	sched.kind = self.kind
+	Span().kind = self.kind
 	SaveTime()
 end
 
 local function DayClick(self)
-	sched.days[self.wday] = self:GetChecked() or nil
+	Span().days[self.wday] = self:GetChecked() or nil
 	SaveTime()
 end
 
 local function DateIs(v)
-	return sched.date[v.part] == v.n
+	return Span().date[v.part] == v.n
 end
 
 local function DateSet(v)
-	local d = sched.date
+	local d = Span().date
 	d[v.part] = v.n
 	d.d = math.min(d.d, DaysIn(d.y, d.m))
 	SaveTime()
 end
 
 local function DayMenu(_, root)
+	local d = Span().date
 	root:SetScrollMode(300)
-	for n = 1, DaysIn(sched.date.y, sched.date.m) do root:CreateRadio(tostring(n), DateIs, DateSet, { part = "d", n = n }) end
+	for n = 1, DaysIn(d.y, d.m) do root:CreateRadio(tostring(n), DateIs, DateSet, { part = "d", n = n }) end
 end
 
 local function MonthMenu(_, root)
@@ -558,18 +647,19 @@ local function MonthMenu(_, root)
 end
 
 local function YearMenu(_, root)
-	local y, now = sched.date.y, date("*t").year
+	local y, now = Span().date.y, date("*t").year
 	for n = math.min(y, now), math.max(y, now + 1) do root:CreateRadio(tostring(n), DateIs, DateSet, { part = "y", n = n }) end
 end
 
 local function TimeIs(v)
-	local m = sched[v.field]
+	local m = Span()[v.field]
 	return (v.hour and math.floor(m / 60) or m % 60) == v.n
 end
 
 local function TimeSet(v)
-	local m = sched[v.field]
-	sched[v.field] = v.hour and v.n * 60 + m % 60 or m - m % 60 + v.n
+	local s = Span()
+	local m = s[v.field]
+	s[v.field] = v.hour and v.n * 60 + m % 60 or m - m % 60 + v.n
 	SaveTime()
 end
 
@@ -593,32 +683,38 @@ local function BuildSchedule(p)
 	p.on:SetPoint("TOPLEFT", 4, -4)
 	Tip(p.on, T.TIMEFRAME_TT)
 
-	p.weekly = Check(p, T.WEEKLY, KindClick, "UIRadioButtonTemplate")
-	p.weekly:SetPoint("TOPLEFT", 10, -38)
+	local box = CreateFrame("Frame", nil, p, "InsetFrameTemplate")
+	box:SetPoint("TOPLEFT", 0, -60)
+	box:SetPoint("TOPRIGHT", 0, -60)
+	box:SetHeight(146)
+	spans = Editor.SubTabs(box, T.ADD_SPAN, T.DELETE_SPAN, AddSpan, RemoveSpan)
+
+	p.weekly = Check(box, T.WEEKLY, KindClick, "UIRadioButtonTemplate")
+	p.weekly:SetPoint("TOPLEFT", 10, -10)
 	p.weekly.kind = "weekly"
 	p.days = {}
 	for i, wday in ipairs(WEEK) do
-		local cb = Check(p, T.DAYS[wday], DayClick)
+		local cb = Check(box, T.DAYS[wday], DayClick)
 		cb.wday = wday
 		if i == 1 then
-			cb:SetPoint("TOPLEFT", 24, -56)
+			cb:SetPoint("TOPLEFT", 24, -28)
 		else
 			cb:SetPoint("LEFT", p.days[i - 1].label, "RIGHT", 6, 0)
 		end
 		p.days[i] = cb
 	end
 
-	p.once = Check(p, T.ONCE, KindClick, "UIRadioButtonTemplate")
-	p.once:SetPoint("TOPLEFT", 10, -96)
+	p.once = Check(box, T.ONCE, KindClick, "UIRadioButtonTemplate")
+	p.once:SetPoint("TOPLEFT", 10, -68)
 	p.once.kind = "once"
-	p.date = { Dropdown(p, 52, DayMenu), Dropdown(p, 110, MonthMenu), Dropdown(p, 70, YearMenu) }
+	p.date = { Dropdown(box, 52, DayMenu), Dropdown(box, 110, MonthMenu), Dropdown(box, 70, YearMenu) }
 	p.date[1]:SetPoint("LEFT", p.once.label, "RIGHT", 12, 0)
 	p.date[2]:SetPoint("LEFT", p.date[1], "RIGHT", 4, 0)
 	p.date[3]:SetPoint("LEFT", p.date[2], "RIGHT", 4, 0)
 
-	local from, to = Font(p, "GameFontHighlight", T.FROM), Font(p, "GameFontHighlight", T.TO)
-	from:SetPoint("TOPLEFT", 14, -136)
-	p.times = { TimeDropdown(p, "from", true), TimeDropdown(p, "from"), TimeDropdown(p, "to", true), TimeDropdown(p, "to") }
+	local from, to = Font(box, "GameFontHighlight", T.FROM), Font(box, "GameFontHighlight", T.TO)
+	from:SetPoint("TOPLEFT", 14, -108)
+	p.times = { TimeDropdown(box, "from", true), TimeDropdown(box, "from"), TimeDropdown(box, "to", true), TimeDropdown(box, "to") }
 	p.times[1]:SetPoint("LEFT", from, "RIGHT", 8, 0)
 	p.times[2]:SetPoint("LEFT", p.times[1], "RIGHT", 5, 0)
 	to:SetPoint("LEFT", p.times[2], "RIGHT", 16, 0)
@@ -626,7 +722,7 @@ local function BuildSchedule(p)
 	p.times[4]:SetPoint("LEFT", p.times[3], "RIGHT", 5, 0)
 	p.times[1].label, p.times[3].label = from, to
 
-	Font(p, "GameFontNormal", T.RAIDS):SetPoint("TOPLEFT", 4, -172)
+	Font(p, "GameFontNormal", T.RAIDS):SetPoint("TOPLEFT", 4, -216)
 	p.raids = {}
 end
 
@@ -636,7 +732,7 @@ local function RefreshRaids(p, l)
 		local cb = p.raids[i]
 		if not cb then
 			cb = Check(p, nil, RaidClick)
-			cb:SetPoint("TOPLEFT", 4 + (i - 1) % 2 * COLUMN, -190 - math.floor((i - 1) / 2) * 24)
+			cb:SetPoint("TOPLEFT", 4 + (i - 1) % 2 * COLUMN, -234 - math.floor((i - 1) / 2) * 24)
 			Tip(cb, T.RAID_TT)
 			p.raids[i] = cb
 		end
@@ -651,14 +747,19 @@ end
 local function RefreshSchedule(p)
 	local l = CurList()
 	sched = LoadTime(l.time)
-	local on, weekly = sched.on, sched.kind == "weekly"
+	local words = {}
+	for i, s in ipairs(sched.spans) do words[i] = s.kind == "once" and T.ONCE or T.WEEKLY_TAB end
+	local on = sched.on
+	Editor.SyncSubTabs(spans, words, not on)
+	local s = Span()
+	local weekly = s.kind == "weekly"
 	p.on:SetChecked(on)
 	p.weekly:SetChecked(weekly)
 	p.once:SetChecked(not weekly)
 	Shade(p.weekly, on)
 	Shade(p.once, on)
 	for _, cb in ipairs(p.days) do
-		cb:SetChecked(sched.days[cb.wday] == true)
+		cb:SetChecked(s.days[cb.wday] == true)
 		Shade(cb, on and weekly)
 	end
 	for _, dd in ipairs(p.date) do
@@ -734,9 +835,18 @@ local function RefreshUse()
 	f.also:SetText(#names > 0 and T.ALSO:format(table.concat(names, ", ")) or "")
 end
 
+local function Off(t)
+	return t.modeOnly and sel.mid == nil
+end
+
 local function SyncTabs()
 	for _, t in ipairs(tabs) do
-		if t.key == cur then
+		if t.key == cur and Off(t) then cur = "items" end
+	end
+	for _, t in ipairs(tabs) do
+		if Off(t) then
+			PanelTemplates_SetDisabledTabState(t.button)
+		elseif t.key == cur then
 			PanelTemplates_SelectTab(t.button)
 		else
 			PanelTemplates_DeselectTab(t.button)
@@ -745,10 +855,16 @@ local function SyncTabs()
 	end
 end
 
+local function TabEnter(b)
+	if not Off(b.tab) then return end
+	GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+	GameTooltip:SetText(T.BASE_TT, 1, 1, 1, 1, true)
+	GameTooltip:Show()
+end
+
 local function TabClick(self)
 	PlaySound(SOUNDKIT.IG_CHARACTER_INFO_TAB)
 	cur = self.key
-	SyncTabs()
 	Editor.Refresh()
 end
 
@@ -756,8 +872,9 @@ local function MakeTab(t)
 	local b = CreateFrame("Button", nil, f.right, "PanelTopTabButtonTemplate")
 	b:SetText(t.label)
 	PanelTemplates_TabResize(b, 15, nil, 70)
-	b.key = t.key
+	b.key, b.tab = t.key, t
 	b:SetScript("OnClick", TabClick)
+	b:HookScript("OnEnter", TabEnter)
 	if f.lastTab then
 		b:SetPoint("LEFT", f.lastTab, "RIGHT", 2, 0)
 	else
@@ -772,8 +889,8 @@ local function MakeTab(t)
 	Call(t.build, t.panel)
 end
 
-function Editor.AddTab(key, label, build, refresh)
-	local t = { key = key, label = label, build = build, refresh = refresh }
+function Editor.AddTab(key, label, build, refresh, modeOnly)
+	local t = { key = key, label = label, build = build, refresh = refresh, modeOnly = modeOnly }
 	tabs[#tabs + 1] = t
 	if f then
 		MakeTab(t)
@@ -799,6 +916,7 @@ function Editor.Refresh()
 	if not has then return end
 
 	if sel.mid and not P.GetList(sel.pid, sel.mid) then sel.mid = nil end
+	SyncTabs()
 	f.charDD:GenerateMenu()
 	f.listDD:GenerateMenu()
 	RefreshUse()
@@ -835,15 +953,16 @@ local function ModeName(pid, mid)
 	return ""
 end
 
-local function NewDialog()
-	local d = CreateFrame("Frame", NEW_NAME, f)
+local function NameDialog()
+	local d = CreateFrame("Frame", DIALOG_NAME, f)
 	d:SetFrameStrata("FULLSCREEN_DIALOG")
 	d:SetSize(320, 120)
 	d:SetPoint("CENTER")
 	d:EnableMouse(true)
 	d:Hide()
 	CreateFrame("Frame", nil, d, "DialogBorderDarkTemplate")
-	Font(d, "GameFontHighlight", T.NEW_PROFILE):SetPoint("TOP", 0, -20)
+	d.title = Font(d, "GameFontHighlight")
+	d.title:SetPoint("TOP", 0, -20)
 
 	local box = EditBox(d, 260)
 	box:SetPoint("TOP", 0, -44)
@@ -858,7 +977,7 @@ local function NewDialog()
 		local name = strtrim(box:GetText())
 		if name == "" then return end
 		d:Hide()
-		Editor.Select(ns.Profiles.Create(name))
+		d.done(name)
 	end
 	create:SetScript("OnClick", Accept)
 	cancel:SetScript("OnClick", Close)
@@ -870,8 +989,16 @@ local function NewDialog()
 		box:SetFocus()
 	end)
 	f:HookScript("OnHide", Close)
-	tinsert(UISpecialFrames, NEW_NAME)
+	tinsert(UISpecialFrames, DIALOG_NAME)
 	return d
+end
+
+local function Prompt(title, done)
+	local d = f.dialog
+	d:Hide()
+	d.title:SetText(title)
+	d.done = done
+	d:Show()
 end
 
 local function BuildLeft()
@@ -886,10 +1013,12 @@ local function BuildLeft()
 	f.profileName = NameBox(f, 186)
 	f.profileName:SetPoint("BOTTOMLEFT", 18, 60)
 
-	local dialog = NewDialog()
+	f.dialog = NameDialog()
 	local new = Button(f, T.NEW, 98)
 	new:SetPoint("BOTTOMLEFT", 10, 32)
-	new:SetScript("OnClick", function() dialog:Show() end)
+	new:SetScript("OnClick", function()
+		Prompt(T.NEW_PROFILE, function(name) Editor.Select(ns.Profiles.Create(name)) end)
+	end)
 
 	f.rename = Button(f, T.RENAME, 98)
 	f.rename:SetPoint("LEFT", new, "RIGHT", 4, 0)
@@ -949,7 +1078,7 @@ local function BuildRight()
 	f.also:SetWidth(W - 242)
 	f.also:SetWordWrap(false)
 
-	Font(r, "GameFontNormal", T.LIST):SetPoint("TOPLEFT", 4, -92)
+	Font(r, "GameFontNormal", T.MODE):SetPoint("TOPLEFT", 4, -92)
 	f.listDD = Dropdown(r, 200, function(_, root)
 		root:SetScrollMode(400)
 		root:CreateRadio(T.BASE, ListSelected, ListSet, 0)
@@ -964,7 +1093,7 @@ local function BuildRight()
 	newMode:SetPoint("TOPLEFT", 0, -116)
 	newMode:SetScript("OnClick", function()
 		local pid = sel.pid
-		Ask(f.modeName, "", function(name)
+		Prompt(T.NEW_MODE, function(name)
 			local mid = ns.Profiles.CreateMode(pid, name)
 			if mid and sel.pid == pid then ListSet(mid) end
 		end)
@@ -1050,4 +1179,4 @@ end
 
 Editor.AddTab("items", T.ITEMS, BuildItems, RefreshItems)
 Editor.AddTab("buffs", T.BUFFS, BuildBuffs, RefreshBuffs)
-Editor.AddTab("schedule", T.SCHEDULE, BuildSchedule, RefreshSchedule)
+Editor.AddTab("schedule", T.SCHEDULE, BuildSchedule, RefreshSchedule, true)

@@ -4,7 +4,7 @@ ns.Raids = Raids
 
 local L = {
 	TITLE = "You are not prepared!",
-	CONTEXT = "No list is set for these raids this week.",
+	CONTEXT = "No mode is set for these raids this week.",
 	MUTE = "Mute",
 	TOMORROW = "Mute until tomorrow",
 	RESET = "Mute until reset",

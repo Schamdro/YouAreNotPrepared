@@ -25,7 +25,7 @@ end
 
 local auras, watched, current = {}, {}, {}
 local roster, prev, rosterDirty = {}, {}, true
-local ready, pending, silent, ticker, timer, sig
+local ready, pending, silent, ticker, timer, sig, held
 local Update, Tick
 
 local function Num(v)
@@ -270,6 +270,13 @@ local function Wants()
 	return out
 end
 
+-- Called just before the None gate changes: at the next tick only what was wanted before can warn.
+function B.Hold()
+	if held then return end
+	held = {}
+	for _, w in ipairs(Wants()) do held[w.id] = true end
+end
+
 local function Signature()
 	local t = {}
 	for _, e in ipairs(B.Missing()) do
@@ -284,7 +291,7 @@ end
 
 local function Stop()
 	if ticker then ticker:Cancel() end
-	ticker, roster, prev, rosterDirty = nil, {}, {}, true
+	ticker, roster, prev, rosterDirty, held = nil, {}, {}, true, nil
 end
 
 -- Wakes up when a listed buff drops below its minimum time left.
@@ -318,6 +325,7 @@ end
 
 function Tick()
 	if ns.InCombat() then return end
+	ns.Triggers.UpdateGate()
 	local wants = Wants()
 	if #wants == 0 or not InGroup() then return Update() end
 	if rosterDirty then ReadRoster() end
@@ -334,7 +342,7 @@ function Tick()
 			if m.near and m.class == w.class and (m.party or not w.party) then
 				local id = w.id .. ":" .. m.name
 				now[id] = true
-				if not prev[id] then
+				if not prev[id] and (not held or held[w.id]) then
 					if not who then
 						who, what = m.name, w.label
 					elseif m.name == who then
@@ -349,7 +357,7 @@ function Tick()
 	if who and not silent and ns.db.options.triggers.classBuff then
 		ns.Triggers.Fire("classBuff", { context = more > 0 and L.GIVE_MORE:format(who, what, more) or L.GIVE:format(who, what) })
 	end
-	silent = false
+	silent, held = false, nil
 end
 
 local function Dirty()

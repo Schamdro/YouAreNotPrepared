@@ -23,14 +23,15 @@ local SAY = { group = L.GROUP, raidGroup = L.RAID_GROUP, raid = L.RAID, ready = 
 local ORDER = { "cityEnter", "cityLeave", "mailAltCity", "mailAltSource", "nearSource" }
 local PROXIMITY = { "mailAltCity", "mailAltSource", "nearSource", "leaveVendor" }
 local STATES = { "area", "member", "group", "raidGroup", "raid" }
+local KEYS = { "area", "leave", "member", "group", "raidGroup", "raid", "ready", "start" }
 -- Vesprystus in Rut'theran Village flies to Darnassus.
 local GATES = { [3838] = 1457 }
 local MARGIN, VISIT, MEMBER_TICK = 5, 30, 2
 local EMPTY = {}
 
-local state, around = {}, {}
+local state, around, blocked = {}, {}, {}
 local ready, silent, fresh, token = false, false, false, 0
-local ticker, memberTicker, queued, hidden, last, sellers, visit, watch, snap, pending, Check
+local ticker, memberTicker, queued, hidden, last, sellers, visit, watch, snap, pending, gateChanged, before, Check
 
 local function Opt() return ns.db.options end
 
@@ -101,14 +102,16 @@ local function Snapshot(withMembers)
 		members = withMembers and Members() or nil }
 end
 
--- The place name when the option matches: the sub area if some are left out, else the main area.
-local function At(opt, zone, sub)
-	if not (zone and ns.Area.Match(opt, zone, sub)) then return false end
+-- The place name when one of the areas matches: the sub area if some are left out, else the main area.
+local function At(areas, zone, sub)
+	local opt = ns.Area.Find(areas, zone, sub)
+	if not opt then return false end
 	return strtrim(opt.off and next(opt.off) and sub ~= "" and sub or zone)
 end
 
 local function States(t, s)
 	local cur = {
+		zone = s.zone,
 		area = t.area and At(t.area, s.zone, s.sub),
 		leave = t.leave and At(t.leave, s.zone, s.sub),
 		group = t.group and s.group,
@@ -135,24 +138,40 @@ local function Prev(t, cur)
 	return prev
 end
 
--- The state or event that warns for this list, or nil.
-local function Hit(t, prev, cur, event)
-	local happened = prev.leave and not cur.leave and "leave" or event and t[event] and event
-	if t.any then
+-- Whether the tab holds now, and the state or event that fired it now (nil when it did not fire).
+local function Tab(t, prev, cur, event)
+	local happened = prev.leave and not cur.leave and "leave" or event and t[event] and event or nil
+	if t.mode == "any" then
+		local holds = happened ~= nil
 		for _, k in ipairs(STATES) do
-			if cur[k] and not prev[k] then return k end
+			if cur[k] then
+				if not prev[k] then return true, k end
+				holds = true
+			end
 		end
-		return happened
+		return holds, happened
 	end
 	local rose
 	for _, k in ipairs(STATES) do
 		if t[k] then
-			if not cur[k] then return end
+			if not cur[k] then return false end
 			if not prev[k] then rose = rose or k end
 		end
 	end
-	if t.leave or t.ready or t.start then return happened end
-	return rose
+	if t.leave or t.ready or t.start then return happened ~= nil, happened end
+	return true, rose
+end
+
+local function Used(t)
+	for _, k in ipairs(KEYS) do
+		if t[k] then return true end
+	end
+	return false
+end
+
+-- Only modes have triggers.
+local function Tabs(l)
+	return l.mid and l.list.trig or EMPTY
 end
 
 local function ListMissing(list)
@@ -175,7 +194,7 @@ local function Info(l, what, prev, cur, s)
 	local name = l.name
 	if what == "area" then return { context = L.IN:format(name, cur.area) } end
 	if what == "leave" then
-		return { context = L.LEFT:format(name, prev.leave), area = ns.Loc.CapitalByName(l.list.trig.leave.zone) }
+		return { context = L.LEFT:format(name, prev.leave), area = ns.Loc.CapitalByName(prev.zone) }
 	end
 	if what == "member" then return { context = L.MEMBER:format(name, Name(cur.unit), cur.member) } end
 	if what == "raid" and s.zone then return { context = L.IN:format(name, strtrim(s.zone)) } end
@@ -191,22 +210,83 @@ local function WatchMembers(on)
 	end
 end
 
--- Popup info for the first counting list whose options warn now, or nil.
-local function Lists(event, key)
-	local lists, need = ns.Profiles.ActiveLists(), false
-	for _, l in ipairs(lists) do
-		if l.list.trig and l.list.trig.member then need = true end
-	end
-	WatchMembers(need)
-	local now, found = Snapshot(need), nil
-	for _, l in ipairs(lists) do
-		local t = l.list.trig
-		if t and not found then
+-- Popup info when every positive tab of the list holds and one of them fired now, or nil.
+local function Warn(l, now, event)
+	local info
+	for _, t in ipairs(Tabs(l)) do
+		if t.mode ~= "none" and Used(t) then
 			local cur = States(t, now)
 			local prev = Prev(t, cur)
-			local what = Hit(t, prev, cur, (event == "ready" or key == (l.mid or l.pid)) and event)
-			if what and ListMissing(l.list) then found = Info(l, what, prev, cur, now) end
+			local holds, what = Tab(t, prev, cur, event)
+			if not holds then return end
+			if what and not info then info = Info(l, what, prev, cur, now) end
 		end
+	end
+	if info and ListMissing(l.list) then return info end
+end
+
+local function Same(a, b)
+	for k in pairs(a) do
+		if not b[k] then return false end
+	end
+	for k in pairs(b) do
+		if not a[k] then return false end
+	end
+	return true
+end
+
+function T.Blocked(pid, mid)
+	return blocked[mid] == true
+end
+
+-- The lists that count apart from the gate, and whether one of them has a group member option.
+local function Counting()
+	local lists, need = ns.Profiles.ActiveLists(true), false
+	for _, l in ipairs(lists) do
+		for _, t in ipairs(Tabs(l)) do
+			if t.member then need = true end
+		end
+	end
+	return lists, need
+end
+
+-- Stores the modes turned off by a ticked state of one of their None tabs; a change fires YANP_NEEDS_CHANGED once.
+-- What is missing and wanted just before a change is kept, so the change alone fires no trigger.
+local function Gate(lists, s)
+	local gate = {}
+	for _, l in ipairs(lists) do
+		for _, t in ipairs(Tabs(l)) do
+			if t.mode == "none" then
+				local cur = States(t, s)
+				for _, k in ipairs(STATES) do
+					if cur[k] then gate[l.mid] = true end
+				end
+			end
+		end
+	end
+	if Same(gate, blocked) then return end
+	if not before then
+		before = {}
+		for _, id in ipairs(MissingIDs()) do before[id] = true end
+	end
+	ns.Buffs.Hold()
+	blocked, gateChanged = gate, snap ~= nil
+	ns.Fire("YANP_NEEDS_CHANGED", "gate")
+end
+
+function T.UpdateGate()
+	local lists, need = Counting()
+	Gate(lists, Snapshot(need))
+end
+
+-- Brings the None gate up to date, then returns popup info for the first counting list that warns now, or nil.
+local function Lists(event, key)
+	local lists, need = Counting()
+	WatchMembers(need)
+	local now, found = Snapshot(need), nil
+	Gate(lists, now)
+	for _, l in ipairs(lists) do
+		if not found and not blocked[l.mid] then found = Warn(l, now, (event == "ready" or key == l.mid) and event) end
 	end
 	snap, fresh = now, false
 	return found
@@ -276,6 +356,7 @@ end
 -- Items sold by vendors within the leaving distance, or nil when there are none.
 function T.NearSellers()
 	if not ready then return end
+	T.UpdateGate()
 	local m, x, y = ns.Loc.Player()
 	if not m then return end
 	local s, list = Sellers(), {}
@@ -305,6 +386,15 @@ function T.Evaluate()
 	}
 	local old = state
 	state = now
+	-- Items a None tab brings back do not count as coming near their source.
+	if gateChanged and now.nearSource then
+		local kept = {}
+		for _, id in ipairs(ids) do
+			if before[id] then kept[#kept + 1] = id end
+		end
+		if not NearSource(kept, m, x, y) then old.nearSource = true end
+	end
+	gateChanged, before = false, nil
 	if silent or hit then
 		silent = false
 		if hit then T.Fire("list", hit) end
@@ -371,6 +461,7 @@ ns.On("TAXIMAP_OPENED", function()
 		local m2, x2, y2 = ns.Loc.Player()
 		if not (m2 and AtVisit(m2, x2, y2)) then EndVisit() end
 	end)
+	T.UpdateGate()
 	local city = ns.Loc.Capital() or GATES[ns.Sources.NpcID()]
 	local near, any = {}, false
 	for _, id in ipairs(MissingIDs()) do
@@ -387,10 +478,13 @@ for _, ev in ipairs({ "YANP_NEEDS_CHANGED", "YANP_SOURCES_CHANGED", "UPDATE_FACT
 	ns.On(ev, function() sellers = nil end)
 end
 
+ns.On("YANP_NEEDS_CHANGED", function(_, why)
+	if ready and why ~= "gate" then T.UpdateGate() end
+end)
 ns.On("YANP_NEEDS_CHANGED", Soon)
 ns.On("GROUP_ROSTER_UPDATE", Soon)
 ns.On("READY_CHECK", function() Check("ready") end)
-ns.On("YANP_LIST_STARTED", function(_, pid, mid) Check("start", mid or pid) end)
+ns.On("YANP_LIST_STARTED", function(_, _, mid) Check("start", mid) end)
 
 ns.On("PLAYER_ENTERING_WORLD", function(_, isLogin, isReload)
 	ready = false
@@ -398,6 +492,7 @@ ns.On("PLAYER_ENTERING_WORLD", function(_, isLogin, isReload)
 	EndVisit()
 	if isReload then silent = true end
 	if isLogin then state, snap, fresh = {}, nil, true end
+	T.UpdateGate()
 	token = token + 1
 	local mine = token
 	C_Timer.After(3, function()
@@ -429,9 +524,9 @@ end)
 ns.On("PLAYER_REGEN_ENABLED", function()
 	local show = queued or hidden
 	queued, hidden = nil, nil
-	if show and Anything() then
-		ns.Popup.Show(show.reason, show.info)
-	end
+	if not show then return end
+	T.UpdateGate()
+	if Anything() then ns.Popup.Show(show.reason, show.info) end
 end)
 
 ns.OnReady(function()
