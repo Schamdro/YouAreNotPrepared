@@ -169,7 +169,7 @@ local function VendorIds(w)
 	return ns.Sources.Pref(w.id) ~= "ah" and { w.id } or {}
 end
 
--- A group's members that no vendor sells by the area rule, else all of them.
+-- A group's members whose own source is not a vendor, else all of them.
 local function AuctionIds(w, m, x, y, area)
 	local ids = {}
 	for _, id in ipairs(w.items) do

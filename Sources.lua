@@ -304,7 +304,7 @@ local function BuySource(itemID, map, x, y, area, pref)
 	elseif pref == "ah" and ahs[1] then
 		useAH = true
 	elseif v or a then
-		useAH = not v
+		useAH = a and (not v or ahPrice < v.price)
 	else
 		local n = Nearest(vendors, map, x, y)
 		useAH = ahs[1] and (not n or ahPrice < n.price)
