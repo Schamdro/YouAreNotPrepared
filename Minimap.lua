@@ -175,7 +175,7 @@ local function OnEnter(self)
 		GameTooltip:AddLine(T.NO_PROFILE, 1, 1, 1)
 	end
 	if #modes > 0 then GameTooltip:AddLine(T.ACTIVE_MODES:format(table.concat(modes, ", ")), 1, 1, 1, true) end
-	local n, b = #ns.Profiles.Missing(), #ns.Buffs.Missing()
+	local n, b = #ns.Profiles.Missing() + #ns.Profiles.MissingGroups(), #ns.Buffs.Missing()
 	if n > 0 then GameTooltip:AddLine(T.MISSING:format(n), 1, 0.45, 0.4) end
 	if b > 0 then GameTooltip:AddLine(T.MISSING_BUFFS:format(b), 1, 0.45, 0.4) end
 	if n + b == 0 then GameTooltip:AddLine(T.NOTHING, 0.35, 1, 0.35) end

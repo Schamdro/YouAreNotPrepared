@@ -267,6 +267,16 @@ local function Wants()
 			out[#out + 1] = { id = "item" .. e.id, class = class, label = C_Item.GetItemNameByID(e.id) or L.ITEM:format(e.id) }
 		end
 	end
+	for _, g in ipairs(ns.Profiles.MissingGroups()) do
+		local seen = {}
+		for _, id in ipairs(g.items) do
+			local class = D.items[id]
+			if class and class ~= mine and not seen[class] then
+				seen[class] = true
+				out[#out + 1] = { id = "group:" .. class .. ":" .. g.key, class = class, label = g.name }
+			end
+		end
+	end
 	return out
 end
 

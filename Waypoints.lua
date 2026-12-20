@@ -37,7 +37,9 @@ local function Dist(x1, y1, x2, y2)
 	return math.sqrt(dx * dx + dy * dy)
 end
 
+-- A stop's item ID, or a group's key (its name).
 local function ItemName(id)
+	if type(id) == "string" then return id end
 	return C_Item.GetItemNameByID(id) or L.ITEM:format(id)
 end
 
@@ -321,6 +323,7 @@ end
 local function ReadMissing()
 	wipe(missingCount)
 	for _, e in ipairs(ns.Profiles.Missing()) do missingCount[e.id] = e.missing end
+	for _, g in ipairs(ns.Profiles.MissingGroups()) do missingCount[g.key] = g.missing end
 end
 
 local function Wanted(stop)
@@ -383,6 +386,18 @@ function Waypoints.Start(missing, area)
 		if e.missing > mail + ns.Stock.Bank(e.id) + ns.Stock.Account(e.id) then
 			local b = ns.Sources.Best(e.id, m, px, py, area)
 			if b and STOPS[b.kind] and b.x then Add(b, e.id) end
+		end
+	end
+	for _, t in ipairs(ns.Profiles.MissingGroups()) do
+		local mail, stock = 0, 0
+		for _, id in ipairs(t.items) do
+			local n = ns.Stock.Mail(id)
+			mail, stock = mail + n, stock + n + ns.Stock.Bank(id) + ns.Stock.Account(id)
+		end
+		if mail > 0 and mailbox then Add(mailbox, t.key) end
+		if t.missing > stock then
+			local b = ns.Sources.GroupBest(t.items, m, px, py, area)
+			if b and STOPS[b.kind] and b.x then Add(b, t.key) end
 		end
 	end
 	if #other > 0 then ns.Print(L.OTHER:format(table.concat(other, ", "))) end

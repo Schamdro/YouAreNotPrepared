@@ -40,14 +40,18 @@ local function Dist(x1, y1, x2, y2)
 	return math.sqrt(dx * dx + dy * dy)
 end
 
+-- Missing items and every member of a missing group.
 local function MissingIDs()
 	local ids = {}
 	for i, e in ipairs(ns.Profiles.Missing()) do ids[i] = e.id end
+	for _, g in ipairs(ns.Profiles.MissingGroups()) do
+		for _, id in ipairs(g.items) do ids[#ids + 1] = id end
+	end
 	return ids
 end
 
 local function Anything()
-	return #ns.Profiles.Missing() > 0 or #ns.Buffs.Missing() > 0
+	return #ns.Profiles.Missing() > 0 or #ns.Profiles.MissingGroups() > 0 or #ns.Buffs.Missing() > 0
 end
 
 local function NearSource(ids, m, x, y)
@@ -174,9 +178,17 @@ local function Tabs(l)
 	return l.mid and l.list.trig or EMPTY
 end
 
+-- Ungrouped items by ID, groups with members by name.
 local function ListMissing(list)
+	local grouped, names = {}, {}
+	for _, g in pairs(list.groups) do
+		for id in pairs(g.items) do grouped[id], names[g.name] = true, true end
+	end
 	for _, e in ipairs(ns.Profiles.Missing()) do
-		if list.items[e.id] then return true end
+		if list.items[e.id] and not grouped[e.id] then return true end
+	end
+	for _, g in ipairs(ns.Profiles.MissingGroups()) do
+		if names[g.name] then return true end
 	end
 	for _, b in ipairs(ns.Buffs.Missing()) do
 		if list.buffs[b.key] then return true end
@@ -311,11 +323,11 @@ end
 local function Sellers()
 	if not sellers then
 		sellers = {}
-		for _, e in ipairs(ns.Profiles.Missing()) do
-			for _, p in ipairs(ns.Sources.VendorsFor(e.id)) do
+		for _, id in ipairs(MissingIDs()) do
+			for _, p in ipairs(ns.Sources.VendorsFor(id)) do
 				local s = sellers[p.npc] or {}
 				sellers[p.npc] = s
-				s[e.id] = true
+				s[id] = true
 			end
 		end
 	end

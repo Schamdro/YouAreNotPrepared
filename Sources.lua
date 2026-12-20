@@ -304,7 +304,7 @@ local function BuySource(itemID, map, x, y, area, pref)
 	elseif pref == "ah" and ahs[1] then
 		useAH = true
 	elseif v or a then
-		useAH = a and (not v or ahPrice < v.price)
+		useAH = not v
 	else
 		local n = Nearest(vendors, map, x, y)
 		useAH = ahs[1] and (not n or ahPrice < n.price)
@@ -357,6 +357,39 @@ function S.Best(itemID, map, x, y, area)
 	local src = BuySource(itemID, map, x, y, area, pref) or StockSource(itemID, map, x, y) or OtherSource(itemID, map, x, y)
 	if src then src.pref = pref end
 	return src
+end
+
+-- The price per item S.Best gives with the preference kind, or nil when kind has none.
+function S.PriceAt(itemID, kind, map, x, y, area)
+	local src = BuySource(itemID, map, x, y, area, kind)
+	return src and src.kind == kind and src.price or nil
+end
+
+local function Cheaper(a, b)
+	if a.price ~= b.price then return a.price < b.price end
+	return (a.dist or math.huge) < (b.dist or math.huge)
+end
+
+-- The cheapest vendor or auction source of the members, preferences aside; without one the first member with any source.
+function S.GroupBest(ids, map, x, y, area)
+	local list, best = {}, nil
+	for i, id in ipairs(ids) do list[i] = id end
+	table.sort(list)
+	for _, id in ipairs(list) do
+		local src = BuySource(id, map, x, y, area)
+		if src and (not best or Cheaper(src, best)) then best, src.id = src, id end
+	end
+	if not best then
+		for _, id in ipairs(list) do
+			best = StockSource(id, map, x, y) or OtherSource(id, map, x, y)
+			if best then
+				best.id = id
+				break
+			end
+		end
+	end
+	if best then best.orange, best.other = nil, nil end
+	return best
 end
 
 function S.Pref(itemID)

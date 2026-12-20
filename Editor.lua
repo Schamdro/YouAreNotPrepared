@@ -30,6 +30,15 @@ local T = {
 	UNKNOWN = "Unknown item.",
 	ITEM = "Item %d",
 	REMOVE = "Remove",
+	ALARM = "Alarm",
+	ALARM_TT = "Warn when you have fewer than this in your bags.",
+	REBUY = "Rebuy",
+	REBUY_TT = "Buy up to this many at a vendor or the auction house. Never below the alarm.",
+	CREATE_GROUP = "Create Group",
+	NEW_GROUP = "New group",
+	RENAME_GROUP = "Rename group",
+	DELETE_GROUP = "Delete group",
+	DELETE_ASK = "Do you want to delete the item group %s?",
 	BUFFS = "Buffs",
 	ADD_BUFF = "Add buff",
 	NO_BUFFS = "No buffs here.",
@@ -57,11 +66,13 @@ local T = {
 
 local FRAME_NAME = "YouAreNotPreparedEditor"
 local DIALOG_NAME = "YouAreNotPreparedNameDialog"
+local CONFIRM_NAME = "YouAreNotPreparedConfirmDialog"
 local W, H = 700, 560
 local COLUMN = 229
 local SUB_MAX = 6
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local HIGHLIGHT = "Interface\\QuestFrame\\UI-QuestTitleHighlight"
+local PEN = "Interface\\FriendsFrame\\UI-FriendsFrame-Note"
 local WEEK = { 2, 3, 4, 5, 6, 7, 1 }
 local POINTS = {
 	TOPLEFT = true, TOP = true, TOPRIGHT = true, LEFT = true, CENTER = true,
@@ -71,6 +82,7 @@ local POINTS = {
 local f
 local sel = {}
 local pending = false
+local drag
 local tabs, cur = {}, "items"
 local sched, spans
 
@@ -153,9 +165,9 @@ local function List(pane, extent, init)
 	return box
 end
 
-local function ListArea(panel, init, hint)
+local function ListArea(panel, init, hint, top)
 	local area = CreateFrame("Frame", nil, panel)
-	area:SetPoint("TOPLEFT")
+	area:SetPoint("TOPLEFT", 0, -(top or 0))
 	area:SetPoint("BOTTOMRIGHT", 0, 28)
 	local empty = Font(area, "GameFontDisable", hint)
 	empty:SetPoint("CENTER")
@@ -196,6 +208,90 @@ local function Ask(box, text, done)
 	box:SetText(text)
 	box:SetFocus()
 	box:HighlightText()
+end
+
+local function Dialog(name, ok, cancel)
+	local d = CreateFrame("Frame", name, f)
+	d:SetFrameStrata("FULLSCREEN_DIALOG")
+	d:SetSize(320, 120)
+	d:SetPoint("CENTER")
+	d:EnableMouse(true)
+	d:Hide()
+	CreateFrame("Frame", nil, d, "DialogBorderDarkTemplate")
+	d.ok = Button(d, ok, 130)
+	d.ok:SetPoint("BOTTOMLEFT", 25, 20)
+	d.cancel = Button(d, cancel, 130)
+	d.cancel:SetPoint("BOTTOMRIGHT", -25, 20)
+	d.cancel:SetScript("OnClick", function() d:Hide() end)
+	f:HookScript("OnHide", function() d:Hide() end)
+	tinsert(UISpecialFrames, name)
+	return d
+end
+
+local function NameDialog()
+	local d = Dialog(DIALOG_NAME, T.CREATE, CANCEL)
+	d.title = Font(d, "GameFontHighlight")
+	d.title:SetPoint("TOP", 0, -20)
+	local box = EditBox(d, 260)
+	box:SetPoint("TOP", 0, -44)
+
+	local function Name()
+		local name = strtrim(box:GetText())
+		if name ~= "" and (not d.check or d.check(name)) then return name end
+	end
+	local function Update() d.ok:SetEnabled(Name() ~= nil) end
+	local function Accept()
+		local name = Name()
+		if not name then return end
+		d:Hide()
+		d.done(name)
+	end
+	d.ok:SetScript("OnClick", Accept)
+	box:SetScript("OnEnterPressed", Accept)
+	box:SetScript("OnEscapePressed", function() d:Hide() end)
+	box:SetScript("OnTextChanged", Update)
+	d:SetScript("OnShow", function()
+		box:SetText(d.initial or "")
+		Update()
+		box:SetFocus()
+	end)
+	return d
+end
+
+-- check(name) can refuse a name; text fills the box.
+local function Prompt(title, done, check, text, button)
+	local d = f.dialog
+	d:Hide()
+	d.title:SetText(title)
+	d.done, d.check, d.initial = done, check, text
+	d.ok:SetText(button or T.CREATE)
+	f.confirm:Hide()
+	d:Show()
+end
+
+local function ConfirmDialog()
+	local d = Dialog(CONFIRM_NAME, YES, NO)
+	d.text = Font(d, "GameFontHighlight")
+	d.text:SetPoint("TOP", 0, -26)
+	d.text:SetWidth(280)
+	d.text:SetJustifyH("CENTER")
+	d.ok:SetScript("OnClick", function()
+		d:Hide()
+		d.yes()
+	end)
+	-- Escape closes only this dialog; in combat the keys cannot be held back.
+	d:SetScript("OnShow", function(self)
+		local free = not InCombatLockdown()
+		self:EnableKeyboard(free)
+		if free then self:SetPropagateKeyboardInput(true) end
+	end)
+	d:SetScript("OnKeyDown", function(self, key)
+		if key == "ESCAPE" and not InCombatLockdown() then
+			self:SetPropagateKeyboardInput(false)
+			self:Hide()
+		end
+	end)
+	return d
 end
 
 local function Disarm(b)
@@ -286,30 +382,45 @@ local function CurList()
 end
 
 local function Same(a, b)
-	return a ~= nil and a.id == b.id and a.pid == b.pid and a.mid == b.mid
+	return a ~= nil and a.id == b.id and a.gid == b.gid and a.pid == b.pid and a.mid == b.mid
 end
 
 local function Save(box)
-	local d, row = box.editing, box:GetParent()
+	local d = box.editing
 	box.editing = nil
 	if not d then return end
 	local n = tonumber(box:GetText())
-	if n and row.max then n = math.min(n, row.max) end
-	if n and n ~= d.value then
-		C_Timer.After(0, function() row.set(d, n) end)
+	if n and box.max then n = math.min(n, box.max) end
+	if n and n ~= d[box.key] then
+		C_Timer.After(0, function() box.set(d, n) end)
 	else
-		box:SetText(tostring(d.value))
+		box:SetText(tostring(d[box.key]))
 	end
 end
 
 local function RemoveEnter(b)
 	GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
-	GameTooltip:SetText(T.REMOVE)
+	GameTooltip:SetText(b:GetParent().data.id and T.REMOVE or T.DELETE_GROUP)
 	GameTooltip:Show()
 end
 
+local function NumBox(row, key, set, letters, max)
+	local box = EditBox(row, 36)
+	box.key, box.set, box.max = key, set, max
+	box:SetNumeric(true)
+	box:SetMaxLetters(letters)
+	box:SetJustifyH("CENTER")
+	box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+	box:SetScript("OnEscapePressed", function(self)
+		self:SetText(tostring(self:GetParent().data[self.key]))
+		self:ClearFocus()
+	end)
+	box:HookScript("OnEditFocusGained", function(self) self.editing = self:GetParent().data end)
+	box:HookScript("OnEditFocusLost", Save)
+	return box
+end
+
 local function RowBase(row, set, remove, letters, max)
-	row.set, row.max = set, max
 	row.icon = row:CreateTexture(nil, "ARTWORK")
 	row.icon:SetSize(18, 18)
 	row.icon:SetPoint("LEFT", 4, 0)
@@ -322,17 +433,7 @@ local function RowBase(row, set, remove, letters, max)
 	row.del:SetScript("OnEnter", RemoveEnter)
 	row.del:SetScript("OnLeave", GameTooltip_Hide)
 
-	row.num = EditBox(row, 36)
-	row.num:SetNumeric(true)
-	row.num:SetMaxLetters(letters)
-	row.num:SetJustifyH("CENTER")
-	row.num:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-	row.num:SetScript("OnEscapePressed", function(self)
-		self:SetText(tostring(self:GetParent().data.value))
-		self:ClearFocus()
-	end)
-	row.num:HookScript("OnEditFocusGained", function(self) self.editing = self:GetParent().data end)
-	row.num:HookScript("OnEditFocusLost", Save)
+	row.num = NumBox(row, "value", set, letters, max)
 
 	row.name = Font(row, "GameFontHighlight")
 	row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
@@ -343,32 +444,48 @@ local function RowBase(row, set, remove, letters, max)
 	row:SetScript("OnLeave", GameTooltip_Hide)
 end
 
-local function Bind(row, e)
-	local box = row.num
+local function BindBox(box, e)
 	local editing = box:HasFocus() and Same(box.editing, e)
 	if box:HasFocus() and not editing then
 		box.editing = nil
 		box:ClearFocus()
 	end
-	row.data = e
-	if not editing then box:SetText(tostring(e.value)) end
+	if not editing then box:SetText(tostring(e[box.key] or "")) end
 end
 
-local function AddItem(id)
+local function Bind(row, e)
+	row.data = e
+	BindBox(row.num, e)
+	if row.rebuy then BindBox(row.rebuy, e) end
+end
+
+local function AddItem(id, gid)
 	if not sel.pid then return end
 	if not C_Item.GetItemInfoInstant(id) then
 		ns.Print(T.UNKNOWN)
 		return
 	end
-	local items = ns.Profiles.Items(sel.pid, sel.mid)
-	if items and not items[id] then ns.Profiles.SetItem(sel.pid, sel.mid, id, 1) end
+	local P = ns.Profiles
+	local items = P.Items(sel.pid, sel.mid)
+	if items and not items[id] then P.SetItem(sel.pid, sel.mid, id, 1) end
+	if gid then P.MoveItem(sel.pid, sel.mid, id, gid) end
 end
 
-local function Drop()
+local function CursorItem()
 	local kind, id = GetCursorInfo()
 	if kind ~= "item" or type(id) ~= "number" then return end
 	ClearCursor()
-	AddItem(id)
+	return id
+end
+
+local function Drop()
+	local id = CursorItem()
+	if id then AddItem(id) end
+end
+
+local function RowDrop(row)
+	local id = CursorItem()
+	if id then AddItem(id, row.data.gid) end
 end
 
 local function AddFromBox()
@@ -396,50 +513,194 @@ local function ByName(a, b)
 	return a.id < b.id
 end
 
+local function ByGroup(a, b)
+	local x, y = a.name:lower(), b.name:lower()
+	if x ~= y then return x < y end
+	return a.gid < b.gid
+end
+
+local function Entry(id, e)
+	local name, _, quality = C_Item.GetItemInfo(id)
+	if not name then C_Item.RequestLoadItemDataByID(id) end
+	e.id, e.name, e.quality, e.pid, e.mid = id, name, quality, sel.pid, sel.mid
+	return e
+end
+
 local function ItemData()
-	local out = {}
-	for id, count in pairs(ns.Profiles.Items(sel.pid, sel.mid) or {}) do
-		local name, _, quality = C_Item.GetItemInfo(id)
-		if not name then C_Item.RequestLoadItemDataByID(id) end
-		out[#out + 1] = { id = id, value = count, pid = sel.pid, mid = sel.mid, name = name, quality = quality }
+	local P, pid, mid = ns.Profiles, sel.pid, sel.mid
+	local heads, out, singles, grouped = {}, {}, {}, {}
+	for gid, g in pairs(P.Groups(pid, mid) or {}) do
+		heads[#heads + 1] = { gid = gid, name = g.name, value = g.alarm, rebuy = g.rebuy, pid = pid, mid = mid, items = g.items }
 	end
-	table.sort(out, ByName)
+	table.sort(heads, ByGroup)
+	for _, h in ipairs(heads) do
+		out[#out + 1] = h
+		local members = {}
+		for id in pairs(h.items) do
+			grouped[id] = true
+			members[#members + 1] = Entry(id, { gid = h.gid })
+		end
+		table.sort(members, ByName)
+		for _, e in ipairs(members) do out[#out + 1] = e end
+	end
+	local rebuy = P.Rebuys(pid, mid) or {}
+	for id, count in pairs(P.Items(pid, mid) or {}) do
+		if not grouped[id] then singles[#singles + 1] = Entry(id, { value = count, rebuy = rebuy[id] or count }) end
+	end
+	table.sort(singles, ByName)
+	for _, e in ipairs(singles) do out[#out + 1] = e end
 	return out
 end
 
-local function SetItemCount(d, n)
-	ns.Profiles.SetItem(d.pid, d.mid, d.id, n)
+local function SetAlarm(d, n)
+	if d.id then
+		ns.Profiles.SetItem(d.pid, d.mid, d.id, n)
+	else
+		ns.Profiles.SetGroup(d.pid, d.mid, d.gid, n)
+	end
 end
 
-local function RemoveItem(b)
+local function SetRebuy(d, n)
+	if d.id then
+		ns.Profiles.SetRebuy(d.pid, d.mid, d.id, n)
+	else
+		ns.Profiles.SetGroup(d.pid, d.mid, d.gid, nil, n)
+	end
+end
+
+local function NameFree(pid, mid, gid)
+	return function(name)
+		for id, g in pairs(ns.Profiles.Groups(pid, mid) or {}) do
+			if id ~= gid and g.name == name then return false end
+		end
+		return true
+	end
+end
+
+local function NewGroup()
+	local pid, mid = sel.pid, sel.mid
+	Prompt(T.NEW_GROUP, function(name) ns.Profiles.CreateGroup(pid, mid, name) end, NameFree(pid, mid))
+end
+
+local function RenameGroup(b)
 	local d = b:GetParent().data
-	ns.Profiles.SetItem(d.pid, d.mid, d.id, 0)
+	Prompt(T.RENAME_GROUP, function(name) ns.Profiles.RenameGroup(d.pid, d.mid, d.gid, name) end,
+		NameFree(d.pid, d.mid, d.gid), d.name, T.RENAME)
+end
+
+local function RemoveRow(b)
+	local d = b:GetParent().data
+	if d.id then
+		ns.Profiles.SetItem(d.pid, d.mid, d.id, 0)
+		return
+	end
+	local c = f.confirm
+	c.text:SetText(T.DELETE_ASK:format("|cffffd100" .. d.name .. "|r"))
+	c.yes = function() ns.Profiles.DeleteGroup(d.pid, d.mid, d.gid) end
+	f.dialog:Hide()
+	c:Show()
 end
 
 local function ItemEnter(row)
+	if not row.data.id then return end
 	GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
 	GameTooltip:SetItemByID(row.data.id)
 	GameTooltip:Show()
 end
 
 local function ItemClick(row)
+	local id = row.data.id
 	if GetCursorInfo() == "item" then
-		Drop()
-	elseif IsModifiedClick() then
-		local _, link = C_Item.GetItemInfo(row.data.id)
+		RowDrop(row)
+	elseif id and IsModifiedClick() then
+		local _, link = C_Item.GetItemInfo(id)
 		if link then HandleModifiedItemClick(link) end
 	end
 end
 
+local function StopDrag()
+	drag = nil
+	f.ghost:Hide()
+end
+
+-- Over a group's header or member: into that group. Elsewhere over the list: out of its group.
+local function DragStop()
+	local d = drag
+	if not d then return end
+	StopDrag()
+	if not f.items:IsMouseOver() then return end
+	local over
+	f.items:ForEachFrame(function(row)
+		if row:IsMouseOver() then over = row.data end
+	end)
+	local gid = over and over.gid
+	if gid ~= d.gid then ns.Profiles.MoveItem(d.pid, d.mid, d.id, gid) end
+end
+
+local function Follow(g)
+	local x, y = GetCursorPosition()
+	local s = g:GetEffectiveScale()
+	g:ClearAllPoints()
+	g:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / s, y / s)
+end
+
+-- Also ends the drag when the button comes up without an OnDragStop.
+local function GhostUpdate(g)
+	if IsMouseButtonDown("LeftButton") then
+		Follow(g)
+	else
+		DragStop()
+	end
+end
+
+local function DragStart(row)
+	local e = row.data
+	if not e.id or GetCursorInfo() then return end
+	drag = e
+	GameTooltip:Hide()
+	f.ghost.icon:SetTexture(C_Item.GetItemIconByID(e.id) or QUESTION)
+	Follow(f.ghost)
+	f.ghost:Show()
+	-- The ghost takes over the drag, so it goes on when the list recycles the row.
+	if not row:InterceptStartDrag(f.ghost) then StopDrag() end
+end
+
 local function ItemRow(row, e)
 	if not row.icon then
-		RowBase(row, SetItemCount, RemoveItem, 4)
-		row.num:SetPoint("RIGHT", row.del, "LEFT", -6, 0)
+		RowBase(row, SetAlarm, RemoveRow, 4)
+		row.rebuy = NumBox(row, "rebuy", SetRebuy, 4)
+		row.rebuy:SetPoint("RIGHT", row.del, "LEFT", -6, 0)
+		row.num:SetPoint("RIGHT", row.rebuy, "LEFT", -10, 0)
+		Tip(row.num, T.ALARM_TT)
+		Tip(row.rebuy, T.REBUY_TT)
+		row.pen = CreateFrame("Button", nil, row)
+		row.pen:SetSize(14, 12)
+		row.pen:SetPoint("RIGHT", row.num, "LEFT", -10, 0)
+		row.pen:SetNormalTexture(PEN)
+		row.pen:GetNormalTexture():SetVertexColor(1, 0.82, 0)
+		row.pen:SetHighlightTexture(PEN, "ADD")
+		row.pen:SetScript("OnClick", RenameGroup)
+		Tip(row.pen, T.RENAME)
+		row.name:SetPoint("RIGHT", row.pen, "LEFT", -4, 0)
+		row:RegisterForDrag("LeftButton")
+		row:SetScript("OnDragStart", DragStart)
 		row:SetScript("OnEnter", ItemEnter)
 		row:SetScript("OnClick", ItemClick)
-		row:SetScript("OnReceiveDrag", Drop)
+		row:SetScript("OnReceiveDrag", RowDrop)
 	end
 	Bind(row, e)
+	local head, member = e.id == nil, e.id ~= nil and e.gid ~= nil
+	row.icon:SetShown(not head)
+	row.icon:SetPoint("LEFT", member and 22 or 4, 0)
+	row.name:SetPoint("LEFT", head and row or row.icon, head and "LEFT" or "RIGHT", 6, 0)
+	row.num:SetShown(not member)
+	row.rebuy:SetShown(not member)
+	row.pen:SetShown(head)
+	if head then
+		row.name:SetText(e.name)
+		row.name:SetTextColor(1, 0.82, 0)
+		return
+	end
 	row.icon:SetTexture(C_Item.GetItemIconByID(e.id) or QUESTION)
 	row.name:SetText(e.name or T.ITEM:format(e.id))
 	local c = e.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality]
@@ -451,11 +712,13 @@ local function ItemRow(row, e)
 end
 
 local function BuildItems(p)
-	f.items, f.itemsEmpty = ListArea(p, ItemRow, T.DROP_HINT)
+	f.items, f.itemsEmpty = ListArea(p, ItemRow, T.DROP_HINT, 14)
 	f.items:SetScript("OnReceiveDrag", Drop)
 	p:EnableMouse(true)
 	p:SetScript("OnReceiveDrag", Drop)
 	p:SetScript("OnMouseUp", Drop)
+	Font(p, "GameFontNormalSmall", T.ALARM):SetPoint("BOTTOM", f.items, "TOPRIGHT", -94, 3)
+	Font(p, "GameFontNormalSmall", T.REBUY):SetPoint("BOTTOM", f.items, "TOPRIGHT", -48, 3)
 
 	f.addBox = EditBox(p, 220)
 	f.addBox:SetPoint("BOTTOMLEFT", 8, 2)
@@ -466,6 +729,22 @@ local function BuildItems(p)
 	local add = Button(p, T.ADD, 70)
 	add:SetPoint("LEFT", f.addBox, "RIGHT", 6, 0)
 	add:SetScript("OnClick", AddFromBox)
+
+	local group = Button(p, T.CREATE_GROUP, 110)
+	group:SetPoint("LEFT", add, "RIGHT", 6, 0)
+	group:SetScript("OnClick", NewGroup)
+
+	f.confirm = ConfirmDialog()
+	f.ghost = CreateFrame("Frame", nil, f)
+	f.ghost:SetSize(24, 24)
+	f.ghost:SetFrameStrata("TOOLTIP")
+	f.ghost:Hide()
+	f.ghost.icon = f.ghost:CreateTexture(nil, "ARTWORK")
+	f.ghost.icon:SetAllPoints()
+	f.ghost.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	f.ghost:SetScript("OnUpdate", GhostUpdate)
+	f.ghost:SetScript("OnDragStop", DragStop)
+	f:HookScript("OnHide", StopDrag)
 end
 
 local function RefreshItems()
@@ -951,54 +1230,6 @@ local function ModeName(pid, mid)
 		if m.id == mid then return m.name end
 	end
 	return ""
-end
-
-local function NameDialog()
-	local d = CreateFrame("Frame", DIALOG_NAME, f)
-	d:SetFrameStrata("FULLSCREEN_DIALOG")
-	d:SetSize(320, 120)
-	d:SetPoint("CENTER")
-	d:EnableMouse(true)
-	d:Hide()
-	CreateFrame("Frame", nil, d, "DialogBorderDarkTemplate")
-	d.title = Font(d, "GameFontHighlight")
-	d.title:SetPoint("TOP", 0, -20)
-
-	local box = EditBox(d, 260)
-	box:SetPoint("TOP", 0, -44)
-	local create = Button(d, T.CREATE, 130)
-	create:SetPoint("BOTTOMLEFT", 25, 20)
-	create:SetEnabled(false)
-	local cancel = Button(d, CANCEL, 130)
-	cancel:SetPoint("BOTTOMRIGHT", -25, 20)
-
-	local function Close() d:Hide() end
-	local function Accept()
-		local name = strtrim(box:GetText())
-		if name == "" then return end
-		d:Hide()
-		d.done(name)
-	end
-	create:SetScript("OnClick", Accept)
-	cancel:SetScript("OnClick", Close)
-	box:SetScript("OnEnterPressed", Accept)
-	box:SetScript("OnEscapePressed", Close)
-	box:SetScript("OnTextChanged", function(self) create:SetEnabled(strtrim(self:GetText()) ~= "") end)
-	d:SetScript("OnShow", function()
-		box:SetText("")
-		box:SetFocus()
-	end)
-	f:HookScript("OnHide", Close)
-	tinsert(UISpecialFrames, DIALOG_NAME)
-	return d
-end
-
-local function Prompt(title, done)
-	local d = f.dialog
-	d:Hide()
-	d.title:SetText(title)
-	d.done = done
-	d:Show()
 end
 
 local function BuildLeft()

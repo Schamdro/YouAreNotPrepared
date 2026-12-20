@@ -19,6 +19,7 @@ local L = {
 	ALWAYS = { vendor = "Always buy from vendor", ah = "Always buy auction" },
 	STOCK = { "In your mailbox: %d", "In your bank: %d", "In the " .. ACCOUNT .. ": %d", "On other characters: %d" },
 	PLACES = { "bags %d", "bank %d", "mail %d" },
+	REBUY = "Rebuy: %d",
 	QUEST = "Quest: %s",
 	SOURCE = "Source: %s",
 	LEFT = "Time left: %d min",
@@ -43,6 +44,7 @@ local VOICE_SECONDS = 7
 local POINTS = { TOP = true, BOTTOM = true, LEFT = true, RIGHT = true, CENTER = true, TOPLEFT = true,
 	TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true }
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+local PLUS, MINUS = "Interface\\Buttons\\UI-PlusButton-Up", "Interface\\Buttons\\UI-MinusButton-Up"
 local MARKS = {
 	"|TInterface\\Minimap\\Tracking\\Mailbox:12:12|t%d",
 	"|TInterface\\Minimap\\Tracking\\Banker:12:12|t%d",
@@ -50,9 +52,10 @@ local MARKS = {
 	"|A:socialqueuing-icon-group:12:12|a%d",
 }
 local WHITE, GREY, ORANGE = { r = 1, g = 1, b = 1 }, { r = 0.5, g = 0.5, b = 0.5 }, { r = 1, g = 0.5, b = 0.25 }
+local GOLD = { r = 1, g = 0.82, b = 0 }
 
 local frame, test, reason, info, lastVoice, pending
-local open, openRows = {}, {}
+local open, openRows, openGroups = {}, {}, {}
 
 local function Opt() return ns.db.options end
 
@@ -161,10 +164,21 @@ local function SourceTip(s)
 	return s.chance and ("%s (%s)"):format(text, Percent(s.chance * 100)) or text
 end
 
-local function ItemTip(e)
-	GameTooltip:SetItemByID(e.id)
-	if GameTooltip:NumLines() == 0 then GameTooltip:SetText(L.ITEM:format(e.id)) end
+local function SetItem(id)
+	GameTooltip:SetItemByID(id)
+	if GameTooltip:NumLines() == 0 then GameTooltip:SetText(L.ITEM:format(id)) end
+end
+
+local function GroupTip(e)
+	GameTooltip:SetText(e.name)
+	for _, id in ipairs(e.items) do
+		GameTooltip:AddDoubleLine(ItemData(id) or L.ITEM:format(id), tostring(C_Item.GetItemCount(id) or 0), 1, 1, 1, 1, 1, 1)
+	end
+end
+
+local function Details(e)
 	GameTooltip:AddLine(" ")
+	if e.rebuy > e.need then GameTooltip:AddLine(L.REBUY:format(e.rebuy), 1, 1, 1) end
 	local s = e.src
 	if not s then
 		GameTooltip:AddLine(L.NO_SOURCE, 0.5, 0.5, 0.5)
@@ -206,8 +220,12 @@ local function RowEnter(row)
 		BuffTip(e)
 	elseif e.sample then
 		GameTooltip:SetText(e.name)
+	elseif e.group then
+		GroupTip(e)
+		Details(e)
 	else
-		ItemTip(e)
+		SetItem(e.id)
+		if not e.member then Details(e) end
 	end
 	GameTooltip:Show()
 end
@@ -225,6 +243,10 @@ local function RowClick(row)
 	local e = row.entry
 	if not e or e.sub or e.sample or e.buff then return end
 	if e.opt then return OptClick(e) end
+	if e.group then
+		openGroups[e.name] = not openGroups[e.name]
+		return Popup.Refresh()
+	end
 	local _, link = ItemData(e.id)
 	if link and HandleModifiedItemClick(link) then return end
 	local s = e.src
@@ -242,24 +264,28 @@ local function Text(row, width, justify)
 	return fs
 end
 
+-- Items, groups and the member lines of an open group.
 local function InitItem(row, e)
-	local name, quality, icon, _
-	if e.sample then
-		name = e.name
-	else
-		name, _, quality = ItemData(e.id)
-		icon = C_Item.GetItemIconByID(e.id)
-	end
+	local name, _, quality = e.name
+	if not (e.sample or e.group) then name, _, quality = ItemData(e.id) end
+	local icon = not e.sample and C_Item.GetItemIconByID(e.icon or e.id)
 	row.icon:SetTexture(icon or QUESTION)
 	row.icon:SetDesaturated(e.grey and true or false)
 	row.name:SetText(name or L.ITEM:format(e.id))
+	local c = e.group and GOLD or quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+	Color(row.name, e.grey and GREY or c or WHITE)
+	Color(row.count, e.grey and GREY or WHITE)
+	if e.member then
+		row.count:SetText(tostring(C_Item.GetItemCount(e.id) or 0))
+		row.stock:SetText("")
+		row.src:SetText("")
+		return
+	end
+	if e.group then row.expand:SetTexture(openGroups[e.name] and MINUS or PLUS) end
 	row.count:SetText(("%d/%d"):format(e.have or 0, e.need or 0))
 	row.stock:SetText(e.sample and "" or Counts(MARKS, " ", e.mail, e.bank, e.account, e.alt))
 	local text, color = SourceText(e)
 	row.src:SetText(text)
-	local c = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
-	Color(row.name, e.grey and GREY or c or WHITE)
-	Color(row.count, e.grey and GREY or WHITE)
 	Color(row.src, e.grey and GREY or color)
 end
 
@@ -280,7 +306,6 @@ local function InitRow(row, e)
 	if not row.icon then
 		row.icon = row:CreateTexture(nil, "ARTWORK")
 		row.icon:SetSize(16, 16)
-		row.icon:SetPoint("LEFT", row, "LEFT", 2, 0)
 		row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 		row.name = Text(row, NAME_W, "LEFT")
 		row.count = Text(row, COUNT_W, "RIGHT")
@@ -289,6 +314,9 @@ local function InitRow(row, e)
 		row.stock:SetPoint("LEFT", row.count, "RIGHT", 4, 0)
 		row.src = Text(row, SRC_W, "RIGHT")
 		row.src:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+		row.expand = row:CreateTexture(nil, "ARTWORK")
+		row.expand:SetSize(14, 14)
+		row.expand:SetPoint("LEFT", row, "LEFT", 21, 0)
 		row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
 		row.check:SetSize(20, 20)
 		row.check:SetPoint("LEFT", row, "LEFT", 20, 0)
@@ -301,21 +329,26 @@ local function InitRow(row, e)
 	end
 	row.entry = e
 	local full = not (e.sub or e.opt)
+	local left = e.opt and 44 or e.group and 38 or e.member and 42 or 22
 	row:EnableMouse(not e.sub)
 	row.icon:SetShown(full)
+	row.icon:SetPoint("LEFT", row, "LEFT", e.member and 22 or 2, 0)
 	row.count:SetShown(full)
 	row.stock:SetShown(full)
-	row.src:SetShown(full)
+	row.src:SetShown(not e.sub)
 	row.check:SetShown(e.opt ~= nil)
-	row.name:SetPoint("LEFT", row, "LEFT", e.opt and 44 or 22, 0)
-	row.name:SetWidth(full and NAME_W or W - 80)
+	row.expand:SetShown(e.group == true)
+	row.name:SetPoint("LEFT", row, "LEFT", left, 0)
+	row.name:SetWidth(full and NAME_W + 22 - left or e.opt and NAME_W + COUNT_W or W - 80)
 	if e.sub then
 		row.name:SetText(e.text)
 		Color(row.name, GREY)
 	elseif e.opt then
 		row.check:SetChecked(e.checked)
 		row.name:SetText(L.ALWAYS[e.opt])
+		row.src:SetText(e.cost and ns.Money(e.cost) or "")
 		Color(row.name, WHITE)
+		Color(row.src, WHITE)
 	elseif e.buff then
 		InitBuff(row, e)
 	else
@@ -451,41 +484,105 @@ local function Build()
 	Place()
 end
 
-local function TestList()
-	local list = ns.Profiles.Missing()
-	if #list > 0 then return list end
-	list = {}
-	for id, need in pairs(ns.Profiles.Required()) do
+-- The missing items and groups; in test mode with nothing missing all required ones, else samples.
+local function Lists()
+	local P = ns.Profiles
+	local items, groups = P.Missing(), P.MissingGroups()
+	if not test or #items > 0 or #groups > 0 then return items, groups end
+	items, groups = {}, P.RequiredGroups()
+	local rebuy = P.RequiredRebuy()
+	for id, need in pairs(P.Required()) do
 		local have = C_Item.GetItemCount(id) or 0
-		list[#list + 1] = { id = id, need = need, have = have, missing = math.max(0, need - have) }
+		items[#items + 1] = { id = id, need = need, rebuy = rebuy[id], have = have, missing = math.max(0, need - have) }
 	end
-	table.sort(list, function(a, b) return a.id < b.id end)
-	if #list > 0 then return list end
+	table.sort(items, function(a, b) return a.id < b.id end)
+	for _, g in ipairs(groups) do
+		g.have = 0
+		for _, id in ipairs(g.items) do g.have = g.have + (C_Item.GetItemCount(id) or 0) end
+	end
+	if #items > 0 or #groups > 0 then return items, groups end
 	for i = 1, 3 do
-		list[i] = { sample = true, name = L.SAMPLE:format(i), need = 1, have = 0, missing = 1 }
+		items[i] = { sample = true, name = L.SAMPLE:format(i), need = 1, have = 0, missing = 1 }
 	end
-	return list
+	return items, groups
+end
+
+-- Groups go in by name between the items, which keep their order.
+local function Merge(items, groups)
+	local out, j = {}, 1
+	for _, item in ipairs(items) do
+		local name = item.id and C_Item.GetItemNameByID(item.id)
+		name = name and name:lower()
+		while groups[j] and (not name or groups[j].name:lower() < name) do
+			out[#out + 1] = groups[j]
+			j = j + 1
+		end
+		out[#out + 1] = item
+	end
+	for k = j, #groups do out[#out + 1] = groups[k] end
+	return out
+end
+
+-- Stock of the item, or of all members of a group added up.
+local function AddStock(e)
+	local St, alts = ns.Stock, {}
+	e.mail, e.bank, e.account, e.alt, e.alts = 0, 0, 0, 0, {}
+	for _, id in ipairs(e.items) do
+		e.mail, e.bank, e.account = e.mail + St.Mail(id), e.bank + St.Bank(id), e.account + St.Account(id)
+		for _, a in ipairs(St.Alts(id)) do
+			local t = alts[a.name]
+			if not t then
+				t = { name = a.name, bags = 0, bank = 0, mail = 0 }
+				alts[a.name], e.alts[#e.alts + 1] = t, t
+			end
+			t.bags, t.bank, t.mail = t.bags + a.bags, t.bank + a.bank, t.mail + a.mail
+			e.alt = e.alt + a.bags + a.bank + a.mail
+		end
+	end
 end
 
 local function Entry(item, m, x, y, area)
-	local e = { id = item.id, need = item.need, have = item.have, missing = item.missing, sample = item.sample, name = item.name }
+	local e = { id = item.id, group = item.key ~= nil, name = item.name, items = item.items or { item.id },
+		need = item.need or item.alarm, rebuy = item.rebuy, have = item.have, missing = item.missing, sample = item.sample }
 	if e.sample then return e end
-	local St = ns.Stock
-	e.mail, e.bank, e.account, e.alts, e.alt = St.Mail(e.id), St.Bank(e.id), St.Account(e.id), St.Alts(e.id), 0
-	for _, a in ipairs(e.alts) do e.alt = e.alt + a.bags + a.bank + a.mail end
-	e.buy = math.max(0, e.missing - e.mail - e.bank - e.account)
-	e.src = ns.Sources.Best(e.id, m, x, y, area)
+	AddStock(e)
+	e.buy = math.max(0, e.rebuy - e.have - e.mail - e.bank - e.account)
+	if e.group then
+		e.src = ns.Sources.GroupBest(e.items, m, x, y, area)
+		e.icon = e.src and e.src.id or e.items[1]
+	else
+		e.src = ns.Sources.Best(e.id, m, x, y, area)
+	end
 	return e
 end
 
-local function Rows(entries, m, x, y)
+local function InSet(e, set)
+	for _, id in ipairs(e.items) do
+		if set[id] then return true end
+	end
+	return false
+end
+
+local function Nearby(e, m, x, y)
+	for _, id in ipairs(e.items) do
+		if ns.Sources.HasNearby(id, m, x, y, Opt().range) then return true end
+	end
+	return false
+end
+
+local function Option(e, kind, m, x, y, area)
+	local price = ns.Sources.PriceAt(e.id, kind, m, x, y, area)
+	return { opt = kind, id = e.id, checked = e.src.pref == kind, cost = price and price * math.max(1, e.buy) }
+end
+
+local function Rows(entries, m, x, y, area)
 	local first, near, far, out = {}, {}, {}, {}
 	local set = info and info.near
 	local split = (set or reason == "nearSource") and m
 	for _, e in ipairs(entries) do
-		if set and set[e.id] then
+		if set and InSet(e, set) then
 			first[#first + 1] = e
-		elseif split and not e.sample and not ns.Sources.HasNearby(e.id, m, x, y, Opt().range) then
+		elseif split and not e.sample and not Nearby(e, m, x, y) then
 			e.grey = true
 			far[#far + 1] = e
 		else
@@ -494,10 +591,13 @@ local function Rows(entries, m, x, y)
 	end
 	local function Add(e)
 		out[#out + 1] = e
+		if e.group and openGroups[e.name] then
+			for _, id in ipairs(e.items) do out[#out + 1] = { member = true, id = id, grey = e.grey } end
+		end
 		local s = e.src
 		if openRows[e.id] and s and (s.orange or s.pref) then
-			out[#out + 1] = { opt = "vendor", id = e.id, checked = s.pref == "vendor" }
-			out[#out + 1] = { opt = "ah", id = e.id, checked = s.pref == "ah" }
+			out[#out + 1] = Option(e, "vendor", m, x, y, area)
+			out[#out + 1] = Option(e, "ah", m, x, y, area)
 		end
 	end
 	for _, e in ipairs(first) do Add(e) end
@@ -524,7 +624,7 @@ local function Section(sec, shown, y, title, rows)
 		h:ClearAllPoints()
 		h:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -y)
 		h.text:SetText(title)
-		h.icon:SetTexture(open[sec] and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up")
+		h.icon:SetTexture(open[sec] and MINUS or PLUS)
 		y = y + 22
 	end
 	if not (shown and open[sec]) then
@@ -549,13 +649,13 @@ end
 
 function Popup.Refresh()
 	if not frame then return end
-	local items = test and TestList() or ns.Profiles.Missing()
+	local items, groups = Lists()
 	local buffs = ns.Buffs.Missing()
 	if test and #buffs == 0 then
 		buffs = {}
 		for i = 1, 2 do buffs[i] = { sample = true, name = L.SAMPLE_BUFF:format(i) } end
 	end
-	if #items == 0 and #buffs == 0 then
+	if #items == 0 and #groups == 0 and #buffs == 0 then
 		if frame:IsShown() then frame:Hide() end
 		return
 	end
@@ -567,18 +667,25 @@ function Popup.Refresh()
 
 	local m, px, py = ns.Loc.Player()
 	local area = Area()
-	local entries, sum, total, priced = {}, { 0, 0, 0, 0 }, 0, false
-	for i, item in ipairs(items) do
+	local entries, sum, costs, total = {}, { 0, 0, 0, 0 }, {}, 0
+	for i, item in ipairs(Merge(items, groups)) do
 		local e = Entry(item, m, px, py, area)
 		entries[i] = e
 		if not e.sample then
 			sum[1], sum[2], sum[3], sum[4] = sum[1] + e.mail, sum[2] + e.bank, sum[3] + e.account, sum[4] + e.alt
-			if e.src and e.src.price then total, priced = total + e.src.price * e.buy, true end
+			-- One purchase covers an item that an item row and a group row both buy.
+			local s = e.src
+			if s and s.price then
+				local id = s.id or e.id
+				costs[id] = math.max(costs[id] or 0, s.price * e.buy)
+			end
 		end
 	end
+	for _, c in pairs(costs) do total = total + c end
+	local priced = next(costs) ~= nil
 	f.header.stock:SetText(Counts(MARKS, " ", unpack(sum)))
 	f.header.sum = sum[1] + sum[2] + sum[3] + sum[4] > 0 and sum or nil
-	y = Section(f.items, #entries > 0, y, L.MISSING:format(#entries), function() return Rows(entries, m, px, py) end)
+	y = Section(f.items, #entries > 0, y, L.MISSING:format(#entries), function() return Rows(entries, m, px, py, area) end)
 	local both = #entries > 0 and #buffs > 0
 	f.sep:SetShown(both)
 	if both then
@@ -597,7 +704,7 @@ function Popup.Refresh()
 
 	local active = ns.Waypoints.Active()
 	f.waypoints:SetText(active and L.CLEAR or L.SET)
-	f.waypoints:SetEnabled(active or #ns.Profiles.Missing() > 0)
+	f.waypoints:SetEnabled(active or #ns.Profiles.Missing() > 0 or #ns.Profiles.MissingGroups() > 0)
 	f.lock:SetShown(test)
 	f.drag:SetShown(test)
 	if Movable() then
@@ -617,7 +724,8 @@ local function Later()
 end
 
 function Popup.Show(r, i)
-	if not test and #ns.Profiles.Missing() == 0 and #ns.Buffs.Missing() == 0 then
+	local P = ns.Profiles
+	if not test and #P.Missing() == 0 and #P.MissingGroups() == 0 and #ns.Buffs.Missing() == 0 then
 		if r == "manual" then ns.Print(L.NOTHING) end
 		return
 	end

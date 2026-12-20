@@ -8,7 +8,7 @@ local T = {
 	COPY = " (copy)",
 }
 
-local FIELDS = { "items", "buffs", "time", "raids", "trig" }
+local FIELDS = { "items", "rebuy", "groups", "buffs", "time", "raids", "trig" }
 local OPTS = { "area", "leave", "member" }
 local FLAGS = { "group", "raidGroup", "raid", "ready", "start" }
 local MODES = { all = true, any = true, none = true }
@@ -64,6 +64,45 @@ local function CleanItems(items)
 		end
 	end
 	return items
+end
+
+local function Count(v, min)
+	v = tonumber(v)
+	if not v or v ~= v then return min end
+	return math.max(min, math.floor(v))
+end
+
+local function CleanRebuy(rebuy, items)
+	local out = {}
+	if type(rebuy) == "table" then
+		for id, n in pairs(rebuy) do
+			if items[id] and type(n) == "number" and math.floor(n) > items[id] then out[id] = math.floor(n) end
+		end
+	end
+	return out
+end
+
+-- By gid: a taken or empty name drops the group, an item already in a group stays there.
+local function CleanGroups(groups, items)
+	local out, gids, names, taken = {}, {}, {}, {}
+	if type(groups) ~= "table" then return out end
+	for gid, g in pairs(groups) do
+		if IsId(gid) and type(g) == "table" then gids[#gids + 1] = gid end
+	end
+	table.sort(gids)
+	for _, gid in ipairs(gids) do
+		local g = groups[gid]
+		local name = CleanName(g.name)
+		if name and not names[name] then
+			names[name] = true
+			local alarm, members = Count(g.alarm, 1), {}
+			for id, on in pairs(type(g.items) == "table" and g.items or {}) do
+				if on == true and items[id] and not taken[id] then taken[id], members[id] = true, true end
+			end
+			out[gid] = { name = name, alarm = alarm, rebuy = Count(g.rebuy, alarm), items = members }
+		end
+	end
+	return out
 end
 
 local function CleanBuffs(buffs)
@@ -161,6 +200,8 @@ end
 
 local function CleanList(l, base)
 	l.items = CleanItems(l.items)
+	l.rebuy = CleanRebuy(l.rebuy, l.items)
+	l.groups = CleanGroups(l.groups, l.items)
 	l.buffs = CleanBuffs(l.buffs)
 	if base then
 		l.raids, l.time, l.trig = {}, nil, nil
@@ -252,7 +293,8 @@ end
 
 function P.Create(name)
 	local pid = NewId()
-	ns.db.profiles[pid] = { name = CleanName(name, T.NEW_PROFILE), items = {}, buffs = {}, raids = {}, modes = {} }
+	ns.db.profiles[pid] = { name = CleanName(name, T.NEW_PROFILE), items = {}, rebuy = {}, groups = {}, buffs = {}, raids = {},
+		modes = {} }
 	Changed()
 	return pid
 end
@@ -308,7 +350,7 @@ function P.CreateMode(pid, name)
 	local p = ns.db.profiles[pid]
 	if not p then return nil end
 	local mid = NewId()
-	p.modes[mid] = { name = CleanName(name, T.NEW_MODE), items = {}, buffs = {}, raids = {} }
+	p.modes[mid] = { name = CleanName(name, T.NEW_MODE), items = {}, rebuy = {}, groups = {}, buffs = {}, raids = {} }
 	Changed()
 	return mid
 end
@@ -344,10 +386,100 @@ function P.Items(pid, mid)
 end
 
 function P.SetItem(pid, mid, itemID, count)
-	local items = P.Items(pid, mid)
-	if not items or type(itemID) ~= "number" or itemID <= 0 then return false end
+	local list = P.GetList(pid, mid)
+	if not list or type(itemID) ~= "number" or itemID <= 0 then return false end
 	count = math.floor(tonumber(count) or 0)
-	items[itemID] = count > 0 and count or nil
+	if count > 0 then
+		list.items[itemID] = count
+		if (list.rebuy[itemID] or 0) <= count then list.rebuy[itemID] = nil end
+	else
+		list.items[itemID], list.rebuy[itemID] = nil, nil
+		for _, g in pairs(list.groups) do g.items[itemID] = nil end
+	end
+	Changed()
+	return true
+end
+
+function P.Rebuys(pid, mid)
+	local list = P.GetList(pid, mid)
+	return list and list.rebuy
+end
+
+function P.SetRebuy(pid, mid, itemID, n)
+	local list = P.GetList(pid, mid)
+	local alarm = list and list.items[itemID]
+	if not alarm then return false end
+	n = math.floor(tonumber(n) or 0)
+	list.rebuy[itemID] = n > alarm and n or nil
+	Changed()
+	return true
+end
+
+function P.Groups(pid, mid)
+	local list = P.GetList(pid, mid)
+	return list and list.groups
+end
+
+function P.GroupOf(pid, mid, itemID)
+	for gid, g in pairs(P.Groups(pid, mid) or {}) do
+		if g.items[itemID] then return gid end
+	end
+end
+
+local function NameFree(list, name, gid)
+	for id, g in pairs(list.groups) do
+		if id ~= gid and g.name == name then return false end
+	end
+	return true
+end
+
+function P.CreateGroup(pid, mid, name)
+	local list = P.GetList(pid, mid)
+	name = CleanName(name)
+	if not list or not name or not NameFree(list, name) then return nil end
+	local gid = 1
+	for id in pairs(list.groups) do gid = math.max(gid, id + 1) end
+	list.groups[gid] = { name = name, alarm = 1, rebuy = 1, items = {} }
+	Changed()
+	return gid
+end
+
+function P.RenameGroup(pid, mid, gid, name)
+	local list = P.GetList(pid, mid)
+	local g = list and list.groups[gid]
+	name = CleanName(name)
+	if not g or not name or not NameFree(list, name, gid) then return false end
+	g.name = name
+	Changed()
+	return true
+end
+
+function P.DeleteGroup(pid, mid, gid)
+	local list = P.GetList(pid, mid)
+	local g = list and list.groups[gid]
+	if not g then return false end
+	for id in pairs(g.items) do list.items[id], list.rebuy[id] = nil, nil end
+	list.groups[gid] = nil
+	Changed()
+	return true
+end
+
+function P.SetGroup(pid, mid, gid, alarm, rebuy)
+	local list = P.GetList(pid, mid)
+	local g = list and list.groups[gid]
+	if not g then return false end
+	g.alarm = Count(alarm or g.alarm, 1)
+	g.rebuy = Count(rebuy or g.rebuy, g.alarm)
+	Changed()
+	return true
+end
+
+function P.MoveItem(pid, mid, itemID, gid)
+	local list = P.GetList(pid, mid)
+	local to = list and gid and list.groups[gid]
+	if not list or not list.items[itemID] or gid and not to then return false end
+	for _, g in pairs(list.groups) do g.items[itemID] = nil end
+	if to then to.items[itemID] = true end
 	Changed()
 	return true
 end
@@ -450,14 +582,67 @@ function P.ActiveLists(ignoreGate)
 	return out
 end
 
-function P.Required()
-	local out, highest = {}, ns.db.options.merge == "highest"
+local function Merge(t, key, n, highest)
+	local cur = t[key] or 0
+	t[key] = highest and math.max(cur, n) or cur + n
+end
+
+-- Alarm and rebuy of the single items; an item in a group of a list does not count from that list.
+local function Totals()
+	local need, rebuy, highest = {}, {}, ns.db.options.merge == "highest"
 	for _, e in ipairs(P.ActiveLists()) do
+		local grouped = {}
+		for _, g in pairs(e.list.groups) do
+			for id in pairs(g.items) do grouped[id] = true end
+		end
 		for id, n in pairs(e.list.items) do
-			local cur = out[id] or 0
-			out[id] = highest and math.max(cur, n) or cur + n
+			if not grouped[id] then
+				Merge(need, id, n, highest)
+				Merge(rebuy, id, e.list.rebuy[id] or n, highest)
+			end
 		end
 	end
+	return need, rebuy
+end
+
+function P.Required()
+	return (Totals())
+end
+
+function P.RequiredRebuy()
+	local _, rebuy = Totals()
+	return rebuy
+end
+
+-- Groups with the same name are one group.
+function P.RequiredGroups()
+	local out, byName, highest = {}, {}, ns.db.options.merge == "highest"
+	for _, e in ipairs(P.ActiveLists()) do
+		for _, g in pairs(e.list.groups) do
+			if next(g.items) then
+				local t = byName[g.name]
+				if not t then
+					t = { key = g.name, name = g.name, alarm = 0, rebuy = 0, items = {} }
+					byName[g.name] = t
+					out[#out + 1] = t
+				end
+				Merge(t, "alarm", g.alarm, highest)
+				Merge(t, "rebuy", g.rebuy, highest)
+				for id in pairs(g.items) do t.items[id] = true end
+			end
+		end
+	end
+	for _, t in ipairs(out) do
+		local ids = {}
+		for id in pairs(t.items) do ids[#ids + 1] = id end
+		table.sort(ids)
+		t.items = ids
+	end
+	table.sort(out, function(a, b)
+		local x, y = a.name:lower(), b.name:lower()
+		if x ~= y then return x < y end
+		return a.name < b.name
+	end)
 	return out
 end
 
@@ -489,10 +674,11 @@ local waitingName = {}
 
 local function Compute()
 	local list, names = {}, {}
-	for id, need in pairs(P.Required()) do
+	local need, rebuy = Totals()
+	for id, n in pairs(need) do
 		local have = C_Item.GetItemCount(id) or 0
-		if have < need then
-			list[#list + 1] = { id = id, need = need, have = have, missing = need - have }
+		if have < n then
+			list[#list + 1] = { id = id, need = n, rebuy = rebuy[id], have = have, missing = n - have }
 			local name = C_Item.GetItemNameByID(id)
 			if name then
 				names[id] = name:lower()
@@ -512,18 +698,40 @@ local function Compute()
 	return list
 end
 
-function P.Missing()
+local function ComputeGroups()
+	local out = {}
+	for _, t in ipairs(P.RequiredGroups()) do
+		local have = 0
+		for _, id in ipairs(t.items) do have = have + (C_Item.GetItemCount(id) or 0) end
+		if have < t.alarm then
+			t.have, t.missing = have, t.alarm - have
+			out[#out + 1] = t
+		end
+	end
+	return out
+end
+
+local function Fresh()
 	if not cache then
-		cache = Compute()
+		cache = { items = Compute(), groups = ComputeGroups() }
 		prev = cache
 	end
 	return cache
 end
 
+function P.Missing()
+	return Fresh().items
+end
+
+function P.MissingGroups()
+	return Fresh().groups
+end
+
 local function Same(a, b)
-	if not a or #a ~= #b then return false end
+	if #a ~= #b then return false end
 	for i = 1, #a do
-		if a[i].id ~= b[i].id or a[i].have ~= b[i].have or a[i].need ~= b[i].need then return false end
+		local x, y = a[i], b[i]
+		if x.id ~= y.id or x.key ~= y.key or x.have ~= y.have or x.need ~= y.need or x.alarm ~= y.alarm then return false end
 	end
 	return true
 end
@@ -534,7 +742,8 @@ ns.On("BAG_UPDATE_DELAYED", function()
 	if not ns.char then return end
 	local old = prev
 	cache = nil
-	if not Same(old, P.Missing()) then Changed() end
+	local new = Fresh()
+	if not (old and Same(old.items, new.items) and Same(old.groups, new.groups)) then Changed() end
 end)
 
 local function ItemLoaded(_, id)
