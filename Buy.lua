@@ -6,8 +6,12 @@ local L = {
 	VENDORS = "Buy from vendors nearby",
 	THIS_VENDOR = "Buy from this vendor",
 	AUCTION = "Buy at the auction house",
-	BUY_ALL = "Buy all",
-	BUY_ALL_N = "Buy all (%d)",
+	BUY_MISSING = "Buy missing (%d)",
+	TOP_UP_ALL = "Top up all (%d)",
+	MISSING_TIP = "Buys the items you are missing, up to their Rebuy value.",
+	ALL_TIP = "Also buys the items you are not missing but have fewer of than their Rebuy value.",
+	TOP_UP = "Top up",
+	TOP_UP_PART = "Top up (%d unpriced)",
 	STOP = "Stop",
 	BUY = "Buy",
 	TOTAL = "Total: %s",
@@ -27,8 +31,8 @@ local L = {
 	LAST = "Last price: %s each",
 	NO_LAST = "No last price to compare.",
 	NOW = "Now: %s each",
-	OVER = "%d%% above your last price. Buy all skips it.",
-	BIG = "Only in a stack of %d. Buy all skips it.",
+	OVER = "%d%% above your last price. The buy buttons skip it.",
+	BIG = "Only in a stack of %d. The buy buttons skip it.",
 	FEW = "Only %d listed.",
 	LOT = "Sold in lots of %d.",
 	AH_CHEAPER = "Auction house: %s each",
@@ -45,8 +49,8 @@ local L = {
 	GROUP = "%s: %s",
 }
 
-local W, ROW_H, MAX_ROWS = 380, 20, 8
-local NAME_W, COUNT_W, COST_W, BTN_W = 140, 34, 100, 40
+local W, ROW_H, MAX_ROWS = 440, 20, 8
+local NAME_W, COUNT_W, COST_W, BTN_W = 200, 34, 100, 40
 local TRIES, SEARCH_WAIT, QUOTE_WAIT, RESULT_WAIT, ERROR_WAIT, LATE = 2, 5, 8, 15, 2, 30
 local QUOTE_MAX = 1.05
 local POPUPS = { "BUYOUT_AUCTION", "BID_AUCTION", "PURCHASE_AUCTION_UNIQUE" }
@@ -98,11 +102,13 @@ local function Want(w, ids, alarm, rebuy)
 		left = left + l
 	end
 	if have >= rebuy then return nil end
-	w.n, w.short, w.left = math.max(0, rebuy - have - other), have + other < alarm, left
+	w.n, w.left = math.max(0, rebuy - have - other), left
+	w.short, w.miss = have + other < alarm, have < alarm
 	return w
 end
 
 local function Before(a, b)
+	if a.miss ~= b.miss then return a.miss end
 	if a.sort ~= b.sort then
 		if a.sort and b.sort then return a.sort < b.sort end
 		return a.sort ~= nil
@@ -112,7 +118,8 @@ local function Before(a, b)
 	return a.key < b.key
 end
 
--- Items and groups below their rebuy: n tops them up to it, short means below the alarm.
+-- Items and groups below their rebuy, the missing ones first: n tops them up to it, short means below the alarm
+-- with the stock elsewhere, miss below it in the bags as the popup counts.
 local function Needs()
 	local P, out = ns.Profiles, {}
 	local rebuy = P.RequiredRebuy()
@@ -265,6 +272,20 @@ local function InitRow(row, e)
 		row:SetScript("OnClick", RowClick)
 	end
 	row.entry = e
+	row:EnableMouse(not e.sub)
+	row.icon:SetShown(not e.sub)
+	row.cost:ClearAllPoints()
+	row.cost:SetPoint("RIGHT", row, "RIGHT", e.button and -(BTN_W + 6) or -2, 0)
+	row.buy:SetShown(e.button == true)
+	row.buy:SetEnabled(e.button == true and CanBuy())
+	if e.sub then
+		row.name:SetText(e.open > 0 and L.TOP_UP_PART:format(e.open) or L.TOP_UP)
+		row.name:SetTextColor(GREY[1], GREY[2], GREY[3])
+		row.count:SetText("")
+		row.cost:SetText(ns.Money(e.cost))
+		row.cost:SetTextColor(GREY[1], GREY[2], GREY[3])
+		return
+	end
 	local name, _, quality = C_Item.GetItemInfo(e.id)
 	if not name then C_Item.RequestLoadItemDataByID(e.id) end
 	row.icon:SetTexture(C_Item.GetItemIconByID(e.id) or QUESTION)
@@ -273,10 +294,6 @@ local function InitRow(row, e)
 	row.name:SetText(e.group and L.GROUP:format(e.group, name) or name)
 	row.count:SetText(e.count)
 	row.cost:SetText(e.text or ns.Money(e.cost))
-	row.cost:ClearAllPoints()
-	row.cost:SetPoint("RIGHT", row, "RIGHT", e.button and -(BTN_W + 6) or -2, 0)
-	row.buy:SetShown(e.button == true)
-	row.buy:SetEnabled(e.button == true and CanBuy())
 	local q = not e.grey and quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
 	local c = e.grey and GREY or WHITE
 	if q then row.name:SetTextColor(q.r, q.g, q.b) else row.name:SetTextColor(c[1], c[2], c[3]) end
@@ -286,14 +303,34 @@ local function InitRow(row, e)
 end
 
 local function ButtonEnter(b)
-	if not b.tip then return end
+	if b:GetText() == L.STOP then return end
 	GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
-	GameTooltip:SetText(b.tip, 1, 1, 1, 1, true)
+	GameTooltip:SetText(b.what, 1, 1, 1, 1, true)
+	if b.tip then GameTooltip:AddLine(b.tip, 1, 0.82, 0, true) end
 	GameTooltip:Show()
 end
 
 local function ButtonLeave(b)
 	if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
+end
+
+-- "Buy missing" buys the missing rows, "Top up all" (all) every row.
+local function NewButton(f, all, onClick)
+	local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	b:SetSize(110, 22)
+	b:SetMotionScriptsWhileDisabled(true)
+	b:SetScript("OnClick", onClick)
+	b:SetScript("OnEnter", ButtonEnter)
+	b:SetScript("OnLeave", ButtonLeave)
+	b.all, b.what = all, all and L.ALL_TIP or L.MISSING_TIP
+	return b
+end
+
+-- n is how many rows the button would buy now.
+local function SetButton(b, n, ok, tip)
+	b.n, b.tip = n, tip
+	b:SetText((b.all and L.TOP_UP_ALL or L.BUY_MISSING):format(n))
+	b:SetEnabled(ok and n > 0)
 end
 
 local function NewWindow(name, kind, onClick)
@@ -329,42 +366,50 @@ local function NewWindow(name, kind, onClick)
 	ScrollUtil.InitScrollBoxListWithScrollBar(box, bar, view)
 	f.box, f.bar = box, bar
 
-	local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-	b:SetSize(110, 22)
-	b:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -10, 10)
-	b:SetMotionScriptsWhileDisabled(true)
-	b:SetScript("OnClick", onClick)
-	b:SetScript("OnEnter", ButtonEnter)
-	b:SetScript("OnLeave", ButtonLeave)
-	f.buy = b
+	f.all = NewButton(f, true, onClick)
+	f.all:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -10, 10)
+	f.missing = NewButton(f, false, onClick)
+	f.missing:SetPoint("RIGHT", f.all, "LEFT", -4, 0)
 
 	f.total = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	f.total:SetPoint("LEFT", f, "BOTTOMLEFT", 14, 21)
-	f.total:SetPoint("RIGHT", b, "LEFT", -8, 0)
+	f.total:SetPoint("RIGHT", f.missing, "LEFT", -8, 0)
 	f.total:SetJustifyH("LEFT")
 	f.total:SetWordWrap(false)
 	wins[kind] = f
 	return f
 end
 
+-- The missing rows, then the others below a Top up line with what they add; the total is what Buy missing spends.
 local function Fill(f, entries)
-	local shown = math.min(#entries, MAX_ROWS)
+	local list, all, miss, open, up, sub = {}, {}, {}, 0, 0, nil
 	f.entries, f.ids = entries, {}
-	f.box:SetHeight(shown * ROW_H)
-	f.box:SetDataProvider(CreateDataProvider(entries), ScrollBoxConstants.RetainScrollPosition)
-	f.bar:SetShown(#entries > MAX_ROWS)
-	f:SetHeight(40 + shown * ROW_H + 42)
-	local sum, open, costs = 0, 0, {}
 	for _, e in ipairs(entries) do
+		if not e.miss and not sub and list[1] and list[1].miss then
+			sub = { sub = true }
+			list[#list + 1] = sub
+		end
+		list[#list + 1] = e
 		f.ids[e.id] = true
 		-- One purchase covers an item that an item row and a group row both buy.
 		if e.cost then
-			costs[e.id] = math.max(costs[e.id] or 0, e.cost)
-		elseif e.unpriced then
+			all[e.id] = math.max(all[e.id] or 0, e.cost)
+			if e.miss then miss[e.id] = math.max(miss[e.id] or 0, e.cost) end
+		elseif e.unpriced and e.miss then
 			open = open + 1
+		elseif e.unpriced then
+			up = up + 1
 		end
 	end
-	for _, c in pairs(costs) do sum = sum + c end
+	local sum, whole = 0, 0
+	for _, c in pairs(miss) do sum = sum + c end
+	for _, c in pairs(all) do whole = whole + c end
+	if sub then sub.cost, sub.open = whole - sum, up end
+	local shown = math.min(#list, MAX_ROWS)
+	f.box:SetHeight(shown * ROW_H)
+	f.box:SetDataProvider(CreateDataProvider(list), ScrollBoxConstants.RetainScrollPosition)
+	f.bar:SetShown(#list > MAX_ROWS)
+	f:SetHeight(40 + shown * ROW_H + 42)
 	f.total:SetText(open > 0 and L.TOTAL_PART:format(ns.Money(sum), open) or L.TOTAL:format(ns.Money(sum)))
 end
 
@@ -429,7 +474,7 @@ local function MerchantEntries(needs)
 			local lot, price, avail = math.max(1, num(info.stackCount) or 1), num(info.price) or 0, num(info.numAvailable) or -1
 			local count = math.ceil(w.n / lot) * lot
 			if avail >= 0 then count = math.min(count, math.floor(avail / lot) * lot) end
-			local e = { key = w.key, id = id, group = w.name, short = w.short, count = count, tip = {} }
+			local e = { key = w.key, id = id, group = w.name, short = w.short, miss = w.miss, count = count, tip = {} }
 			if info.hasExtendedCost or info.isPurchasable == false then
 				e.grey, e.count, e.text = true, w.n, L.CANNOT
 			elseif count == 0 then
@@ -456,7 +501,8 @@ local function NearEntries(needs)
 			end
 		end
 		if best then
-			local e = { key = w.key, id = id, group = w.name, short = w.short, count = w.n, cost = best.price * w.n, tip = {} }
+			local e = { key = w.key, id = id, group = w.name, short = w.short, miss = w.miss, count = w.n, cost = best.price * w.n,
+				tip = {} }
 			VendorTip(e, id, best.price, 1)
 			StockTip(e, id, Left(id))
 			out[#out + 1] = e
@@ -531,16 +577,16 @@ local function Step()
 	StopVendor()
 end
 
-local function VendorClick()
+local function VendorClick(b)
 	if run then return StopVendor() end
 	local f = wins.vendor
 	if not merchantOpen or ns.InCombat() or not f then return end
 	local keys = {}
 	for _, e in ipairs(f.entries) do
-		if not e.grey then keys[#keys + 1] = e.key end
+		if not e.grey and (b.all or e.miss) then keys[#keys + 1] = e.key end
 	end
 	if #keys == 0 then return end
-	run = { keys = keys }
+	run = { keys = keys, all = b.all }
 	Step()
 	Later()
 end
@@ -568,11 +614,22 @@ local function RefreshVendor()
 	end
 	f.title:SetText(title and L.VENDOR:format(title) or merchantOpen and L.THIS_VENDOR or L.VENDORS)
 	Fill(f, entries)
-	local any = false
-	for _, e in ipairs(entries) do any = any or not e.grey end
-	f.buy:SetText(run and L.STOP or L.BUY_ALL)
-	f.buy:SetEnabled(run ~= nil or (merchantOpen and any and not ns.InCombat()))
-	f.buy.tip = not merchantOpen and L.TALK or nil
+	local miss, all = 0, 0
+	for _, e in ipairs(entries) do
+		if not e.grey then
+			all = all + 1
+			if e.miss then miss = miss + 1 end
+		end
+	end
+	local ok, tip = not run and merchantOpen and not ns.InCombat(), not merchantOpen and L.TALK or nil
+	SetButton(f.missing, miss, ok, tip)
+	SetButton(f.all, all, ok, tip)
+	if run then
+		local b = run.all and f.all or f.missing
+		b:SetText(L.STOP)
+		b:SetEnabled(true)
+		ButtonLeave(b)
+	end
 	Place(f, merchantOpen and MerchantFrame)
 	f:Show()
 end
@@ -633,7 +690,7 @@ local function AuctionEntry(r)
 	local buying = r.n > 0 and p and p.key == r.key
 	local id, s = buying and p.id or r.pick.id, buying and p.s or r.pick.s
 	local c = s.cur
-	local e = { key = r.key, id = id, group = r.name, count = r.n, tip = {} }
+	local e = { key = r.key, id = id, group = r.name, count = r.n, miss = r.miss, tip = {} }
 	Tip(e, s.last and L.LAST:format(ns.Money(s.last)) or L.NO_LAST)
 	if r.n == 0 then
 		e.count, e.text, e.color = r.st.got or r.left, L.IN_MAIL, GREEN
@@ -689,7 +746,7 @@ local function AuctionEntries(needs)
 	for _, w in ipairs(needs) do
 		local st = ah.st[w.key]
 		if w.left > 0 or (st and st.got) or (w.n > 0 and Kind(w, m, x, y, area) == "ah") then
-			local r = { key = w.key, name = w.name, n = w.n, left = w.left, short = w.short, slots = {} }
+			local r = { key = w.key, name = w.name, n = w.n, left = w.left, short = w.short, miss = w.miss, slots = {} }
 			if w.items then
 				st = st or { m = {} }
 				ah.st[w.key] = st
@@ -820,9 +877,9 @@ function BuyRow(key)
 	if r then Buy(r, true) end
 end
 
-local function AuctionClick()
+local function AuctionClick(b)
 	for _, r in ipairs(ah.rows) do
-		if Buyable(r.pick) then return Buy(r) end
+		if (b.all or r.miss) and Buyable(r.pick) then return Buy(r) end
 	end
 end
 
@@ -830,7 +887,8 @@ local function AuctionButtons()
 	local f = wins.ah
 	if not (f and f:IsShown()) then return end
 	local ok = CanBuy()
-	f.buy:SetEnabled(ok and f.ready > 0)
+	f.missing:SetEnabled(ok and f.missing.n > 0)
+	f.all:SetEnabled(ok and f.all.n > 0)
 	f.box:ForEachFrame(function(row)
 		if row.buy then row.buy:SetEnabled(ok) end
 	end)
@@ -838,12 +896,15 @@ end
 
 local function RefreshAuction()
 	local f = wins.ah
-	local entries, ready, any = {}, 0, false
+	local entries, miss, all, any = {}, 0, 0, false
 	if Opt().buyAuction and (ah.open or ah.near) and not dismissed.ah then
 		entries = AuctionEntries(Needs())
 		for _, r in ipairs(ah.rows) do
 			any = any or r.short
-			if Buyable(r.pick) then ready = ready + 1 end
+			if Buyable(r.pick) then
+				all = all + 1
+				if r.miss then miss = miss + 1 end
+			end
 		end
 	end
 	if not (any or (ah.open and #entries > 0 and f and f:IsShown())) then
@@ -854,10 +915,9 @@ local function RefreshAuction()
 	f = f or NewWindow("YouAreNotPreparedAuctionList", "ah", AuctionClick)
 	f.title:SetText(L.AUCTION)
 	Fill(f, entries)
-	f.ready = ready
-	f.buy:SetText(L.BUY_ALL_N:format(ready))
-	f.buy:SetEnabled(ready > 0 and CanBuy())
-	f.buy.tip = ah.open and L.PER_CLICK or L.OPEN_AH
+	local ok, tip = CanBuy(), ah.open and L.PER_CLICK or L.OPEN_AH
+	SetButton(f.missing, miss, ok, tip)
+	SetButton(f.all, all, ok, tip)
 	Place(f, ah.open and AuctionHouseFrame, wins.vendor)
 	f:Show()
 	if ah.open then Search() end
