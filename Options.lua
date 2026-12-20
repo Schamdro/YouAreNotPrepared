@@ -9,6 +9,7 @@ local T = {
 	CITY_LEAVE = "Leaving a capital city",
 	MAIL_ALT_CITY = "Near a mailbox while another character is in a capital city",
 	MAIL_ALT_SOURCE = "Near a mailbox while another character is near a source and a mailbox",
+	MAIL_ALT_TT = "Only while Other characters under Items is on.",
 	NEAR_SOURCE = "Near a vendor or auction house that sells missing items",
 	FLIGHT = "Talking to a flight master near a vendor or auction house that sells missing items",
 	FLIGHT_TT = "In a capital city the whole city counts, as well as the flight master range.",
@@ -38,6 +39,8 @@ local T = {
 	MERGE_TT = "How the counts combine when an item is in more than one active list.",
 	ADD_UP = "Add up",
 	HIGHEST = "Take the highest",
+	OTHER_CHARS = "Other characters",
+	OTHER_CHARS_TT = "Shows what your other characters of this faction have and tells you to log onto them to get it. The two mailbox triggers about another character also need it.",
 	SEC_BUFFS = "Buffs",
 	CLASS_CAPITAL = "Show class buffs in capital cities",
 	CLASS_CAPITAL_TT = "Missing class buffs also show while you are in a capital city.",
@@ -119,7 +122,14 @@ local function Register()
 	end
 
 	local function Checkbox(tbl, key, path, label, default, tooltip)
-		Settings.CreateCheckbox(category, Add(tbl, key, path, Settings.VarType.Boolean, label, default), tooltip)
+		return Settings.CreateCheckbox(category, Add(tbl, key, path, Settings.VarType.Boolean, label, default), tooltip)
+	end
+
+	-- Greyed out while Other characters is off.
+	local function OtherChars(key, label)
+		local init = Checkbox(o.triggers, key, "triggers." .. key, label, d.triggers[key], T.MAIL_ALT_TT)
+		init:AddModifyPredicate(function() return o.otherChars end)
+		init:AddEvaluateStateCVar("YANP_OTHERCHARS")
 	end
 
 	local function Header(text)
@@ -154,8 +164,8 @@ local function Register()
 	TryControl(Header, T.SEC_TRIGGERS)
 	TryControl(Checkbox, tr, "cityEnter", "triggers.cityEnter", T.CITY_ENTER, dt.cityEnter)
 	TryControl(Checkbox, tr, "cityLeave", "triggers.cityLeave", T.CITY_LEAVE, dt.cityLeave)
-	TryControl(Checkbox, tr, "mailAltCity", "triggers.mailAltCity", T.MAIL_ALT_CITY, dt.mailAltCity)
-	TryControl(Checkbox, tr, "mailAltSource", "triggers.mailAltSource", T.MAIL_ALT_SOURCE, dt.mailAltSource)
+	TryControl(OtherChars, "mailAltCity", T.MAIL_ALT_CITY)
+	TryControl(OtherChars, "mailAltSource", T.MAIL_ALT_SOURCE)
 	TryControl(Checkbox, tr, "nearSource", "triggers.nearSource", T.NEAR_SOURCE, dt.nearSource)
 	TryControl(Checkbox, tr, "flightMaster", "triggers.flightMaster", T.FLIGHT, dt.flightMaster, T.FLIGHT_TT)
 	TryControl(Checkbox, tr, "leaveVendor", "triggers.leaveVendor", T.LEAVE, dt.leaveVendor)
@@ -191,6 +201,7 @@ local function Register()
 		local setting = Add(o, "merge", "merge", Settings.VarType.String, T.MERGE, d.merge)
 		Settings.CreateDropdown(category, setting, MergeOptions, T.MERGE_TT)
 	end)
+	TryControl(Checkbox, o, "otherChars", "otherChars", T.OTHER_CHARS, d.otherChars, T.OTHER_CHARS_TT)
 
 	TryControl(Header, T.SEC_BUFFS)
 	TryControl(Checkbox, o, "classBuffCapital", "classBuffCapital", T.CLASS_CAPITAL, d.classBuffCapital, T.CLASS_CAPITAL_TT)

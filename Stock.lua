@@ -196,7 +196,7 @@ end
 
 function S.Alts(itemID)
 	local out = {}
-	if not stock then return out end
+	if not (stock and ns.db.options.otherChars) then return out end
 	for key, c in pairs(ns.db.chars) do
 		local s = c.stock
 		if key ~= ns.charKey and c.faction == ns.char.faction and type(s) == "table" then

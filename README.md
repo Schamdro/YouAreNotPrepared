@@ -35,8 +35,8 @@ The popup appears when one of these starts, and not again while it lasts:
 
 - Entering a capital city of your faction (on by default).
 - Leaving a capital city (off by default).
-- Coming near a mailbox while another of your characters is in a capital city (on by default).
-- Coming near a mailbox while another of your characters is near a mailbox and a source of a missing item (off by default).
+- Coming near a mailbox while another of your characters is in a capital city (on by default). The popup then tells you to log onto that character to buy what is missing and mail it to you.
+- Coming near a mailbox while another of your characters is near a mailbox and a source of a missing item (off by default). The popup says the same.
 - Coming near a vendor or auction house that sells a missing item (off by default).
 - Opening a flight master's map when a vendor or auction house near it sells a missing item (on by default). Vendors and auction houses within the "Flight master range" setting count, 100 yards by default, and in a capital city the whole city.
 - Moving away from a vendor that sells a missing item, farther than the "Leaving distance" setting, 50 yards by default (on by default). Not while on a flight path or dead.
@@ -46,7 +46,7 @@ The popup appears when one of these starts, and not again while it lasts:
 
 For the flight master, the vendor you leave and teleports, the items sold there come first in the list.
 
-"Near" means within the "Nearby range" setting, 30 yards by default. Nothing missing means no popup; missing buffs count as missing too. Inside instances only the class buff trigger and the mode triggers work. Other characters count with the place where you last played them, and only characters of the same faction count.
+"Near" means within the "Nearby range" setting, 30 yards by default. Nothing missing means no popup; missing buffs count as missing too. Inside instances only the class buff trigger and the mode triggers work. Other characters count with the place where you last played them, and only characters of the same faction count. These two mailbox triggers work only while the setting "Other characters" is on.
 
 ### Mode triggers
 
@@ -56,15 +56,17 @@ In the Triggers tab of a mode you can tick when it warns: "In area" and "Leaving
 
 ### The popup
 
-The popup has a section for missing items and one for missing buffs; click a header to open it. Each item row shows what you have and need and where to get the rest: "Vendor" or "Auction" with the price for buying up to the rebuy count, your mailbox, your bank, the Account Bank or another character that has it, the class that makes it, an NPC that hands it out, a mob that drops it, or "No known source". Items in your mailbox count as missing until you take them out; the rows and the header show how many are in your mailbox, your bank, the Account Bank and on your other characters. "Total cost" adds up the prices of what you still have to buy, without what is in your bank, the Account Bank and your mailbox. A group shows as one row with the cheapest of its items to buy; click it to see its items. Each buff row shows the time left, the minimum and where to get the buff. Hover a row to see the item and the place; shift-click links the item.
+The popup has a section for missing items and one for missing buffs; click a header to open it. Each item row shows what you have and need and where to get the rest: "Vendor" or "Auction" with the price for buying up to the rebuy count, your mailbox, your bank, the Account Bank or another character that has it, the class that makes it, an NPC that hands it out, a mob that drops it, or "No known source". When your mailbox, your bank and the Account Bank together hold all you still need of an item or group, up to its rebuy count, the row names that place as the source and nothing is bought for it. Items in your mailbox count as missing until you take them out; the rows and the header show how many are in your mailbox, your bank, the Account Bank and on your other characters. Below the items, one line for each of your other characters that has some of what you still need tells you to log onto that character to get it. "Total cost" adds up the prices of what you still have to buy, without what is in your bank, the Account Bank and your mailbox. A group shows as one row with the cheapest of its items to buy; click it to see its items. Each buff row shows the time left, the minimum and where to get the buff. Hover a row to see the item and the place; shift-click links the item.
 
 A vendor or auction house in the capital city you are in, otherwise in your zone, comes first. When both have the item, the cheaper one is used, and at the same price the vendor. When the other one is cheaper elsewhere, the row is orange; click it to see the price at both, and tick "Always buy from vendor" or "Always buy auction" to use that one for the item from now on.
 
-"Set waypoints" starts a route to the source of each missing item, one stop at a time, nearest first; items in your mailbox add a stop at the nearest mailbox. The current stop gets the game's map pin and a marker on screen that shows what to get there. The route moves on when you reach the stop, open that vendor, auction house or mailbox, or no longer miss its items. Sources on another continent are left out with a chat line. When the route ends, your own earlier map pin comes back. A reload or logout ends the route the same way. The map pin is never changed in combat or while the world map is open; the addon waits until both are over.
+"Set waypoints" starts a route to the source of each missing item, one stop at a time, nearest first. Items in your mailbox add a stop at the nearest mailbox, after the auction house, and items in your bank or the Account Bank a stop at the nearest banker. The current stop gets the game's map pin and a marker on screen that shows what to get there. The route moves on when you have what you came for at a stop or walk away from it, and then leads to the nearest of the stops left; after the last stop it ends. What you buy at the auction house adds a stop at the nearest mailbox when the route has none left. A stop you have been to is not added again. Sources on another continent are left out with a chat line. When the route ends, your own earlier map pin comes back. A reload or logout ends the route the same way. The map pin is never changed in combat or while the world map is open; the addon waits until both are over.
 
 ### Bank, mailbox and other characters
 
 The addon reads your bank and your mailbox when you open them and remembers, for each character, how many of your listed items are in its bags, bank and mailbox. While the bank is open it also reads the Account Bank and keeps it once for all your characters. Auctions you buy out count as in the mailbox right away. Other characters count only when they are of the same faction.
+
+The setting "Other characters" is on by default. When it is off, the addon uses nothing from your other characters: no counts, tooltip lines or "Log onto" lines in the popup, no other character as a source, and the two mailbox triggers about another character do not fire; their check boxes are greyed out.
 
 ### Buying
 
@@ -86,14 +88,14 @@ Supported price sources, asked in this order when the price source is "First ava
 
 Without any of them, only vendors are used.
 
-The shipped data holds the vendors, auctioneers and mailboxes of Eastern Kingdoms and Kalimdor. The addon also learns the vendors (with their items and prices), auctioneers and mailboxes you visit. What it learns is shared by all characters of your account and replaces the shipped data of that vendor or auctioneer.
+The shipped data holds the vendors, auctioneers, bankers and mailboxes of Eastern Kingdoms and Kalimdor. The addon also learns the vendors (with their items and prices), auctioneers, bankers and mailboxes you visit. What it learns is shared by all characters of your account and replaces the shipped data of that vendor or auctioneer.
 
 Items that no vendor or auction house offers come from your mailbox, your bank, the Account Bank or another character when one has them. Otherwise the popup names your own class or a group member nearby whose class makes the item, such as conjured water or a healthstone, or an NPC that hands it out, for example as a quest reward. With **GrindValue** installed, it also names a mob near you that drops the item with a good chance, and the chance. For an NPC or mob inside a dungeon or raid, the route leads to its entrance; raids that are not open on WoW Forever are left out.
 
 ### Settings
 
-In the game's settings under AddOns, "You Are Not Prepared": the triggers, the nearby range, the flight master range, the leaving distance, "Hide in combat", "Play sound", "Lock popup", "Popup scale", test mode, how items in several lists count, "Show class buffs in capital cities", "Always show class buffs", the price source, the vendor and auction house lists with the price warning, the raid warning with one check box per raid, and "Show minimap button". In test mode the popup shows and can be dragged; "Lock" ends test mode.
+In the game's settings under AddOns, "You Are Not Prepared": the triggers, the nearby range, the flight master range, the leaving distance, "Hide in combat", "Play sound", "Lock popup", "Popup scale", test mode, how items in several lists count, "Other characters", "Show class buffs in capital cities", "Always show class buffs", the price source, the vendor and auction house lists with the price warning, the raid warning with one check box per raid, and "Show minimap button". In test mode the popup shows and can be dragged; "Lock" ends test mode.
 
 ## Data source and licence
 
-The vendor, auctioneer and mailbox data in `Data.lua` and the NPC data in `NpcData.lua` are generated from the open **VMaNGOS** world database (Vanilla 1.12, patch 10), https://github.com/vmangos/core, which is licensed under the GNU General Public License version 2. You Are Not Prepared is therefore distributed under the **GPL-2.0** as well; see `LICENSE`. `Data.lua` and `NpcData.lua` are generated files and should not be edited by hand.
+The vendor, auctioneer, banker and mailbox data in `Data.lua` and the NPC data in `NpcData.lua` are generated from the open **VMaNGOS** world database (Vanilla 1.12, patch 10), https://github.com/vmangos/core, which is licensed under the GNU General Public License version 2. You Are Not Prepared is therefore distributed under the **GPL-2.0** as well; see `LICENSE`. `Data.lua` and `NpcData.lua` are generated files and should not be edited by hand.

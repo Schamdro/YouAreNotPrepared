@@ -1,9 +1,10 @@
 local ADDON, ns = ...
 local S = {}; ns.Sources = S
 
-local CELL, MERGE, MAIL_NEAR, MAX_READS = 250, 30, 10, 5
+local CELL, MERGE, KNOWN, MAX_READS = 250, 30, 10, 5
 local CITIES = { 1453, 1454, 1455, 1456, 1457, 1458 }
 local PREFS = { vendor = true, ah = true }
+local FLAGS = { vendor = "v", ah = "a", bank = "b" }
 local floor, sqrt, pairs, ipairs, type, tonumber, pcall = math.floor, math.sqrt, pairs, ipairs, type, tonumber, pcall
 
 local grid = {}      -- [map][cx][cy] = { point, ... }
@@ -75,9 +76,9 @@ function S.Build()
 	for npc, s in pairs(ns.Npcs or {}) do
 		local side, flags, name, spots = s:match("^(%a)|(%a*)|([^|]*)|(.*)$")
 		if side then
-			for _, kind in ipairs({ "vendor", "ah" }) do
+			for _, kind in ipairs({ "vendor", "ah", "bank" }) do
 				local learned = kind == "vendor" and L.vendors[npc] or kind == "ah" and L.ah[npc]
-				if flags:find(kind == "vendor" and "v" or "a", 1, true) and not learned then
+				if flags:find(FLAGS[kind], 1, true) and not learned then
 					for m, x, y in spots:gmatch("(-?%d+),(-?[%d%.]+),(-?[%d%.]+)") do
 						AddPoint(kind, npc, name, side, m, x, y)
 					end
@@ -100,6 +101,9 @@ function S.Build()
 	for m, x, y in (ns.Mail or ""):gmatch("(-?%d+),(-?[%d%.]+),(-?[%d%.]+)") do AddPoint("mail", nil, nil, "B", m, x, y) end
 	for _, pt in ipairs(L.mail) do
 		if type(pt) == "table" then AddPoint("mail", nil, nil, "B", pt[1], pt[2], pt[3]) end
+	end
+	for _, pt in ipairs(L.bank) do
+		if type(pt) == "table" then AddPoint("bank", nil, pt[5], pt[4], pt[1], pt[2], pt[3]) end
 	end
 end
 
@@ -149,6 +153,7 @@ end
 
 function S.AuctionPoints() return AllPoints("ah") end
 function S.MailPoints() return AllPoints("mail") end
+function S.BankPoints() return AllPoints("bank") end
 
 local function ParseItem(id)
 	local v = parsed[id]
@@ -508,9 +513,17 @@ ns.On("MERCHANT_CLOSED", function() visit = nil end)
 
 ns.On("MAIL_SHOW", function()
 	local m, x, y = ns.Loc.Player()
-	if not m or S.Near("mail", m, x, y, MAIL_NEAR)[1] then return end
+	if not m or S.Near("mail", m, x, y, KNOWN)[1] then return end
 	local mail = ns.db.learned.mail
 	mail[#mail + 1] = { m, floor(x + 0.5), floor(y + 0.5) }
+	Changed()
+end)
+
+ns.On("BANKFRAME_OPENED", function()
+	local m, x, y = ns.Loc.Player()
+	if not (m and NpcID()) or S.Near("bank", m, x, y, KNOWN)[1] then return end
+	local bank = ns.db.learned.bank
+	bank[#bank + 1] = { m, floor(x + 0.5), floor(y + 0.5), MySide(), NpcName() }
 	Changed()
 end)
 
@@ -526,7 +539,7 @@ ns.On("UPDATE_FACTION", function() repCache = {} end)
 
 ns.OnReady(function()
 	local L = ns.db.learned
-	for _, k in ipairs({ "vendors", "ah", "mail" }) do
+	for _, k in ipairs({ "vendors", "ah", "mail", "bank" }) do
 		if type(L[k]) ~= "table" then L[k] = {} end
 	end
 	S.Build()

@@ -7,29 +7,31 @@ local L = {
 	NONE = "No known source on this continent for the missing items.",
 	NO_POS = "Waypoints can't be set here.",
 	NO_PIN = "The map pin can't be set for %s.",
-	KIND = { vendor = "Vendor", ah = "Auction house", mail = "Mailbox", npc = "NPC", drop = "Drop" },
+	KIND = { vendor = "Vendor", ah = "Auction house", mail = "Mailbox", bank = "Banker", npc = "NPC", drop = "Drop" },
 	ITEM = "Item %d",
 	YARDS = "%d yd",
 	AT = "%s, %s",
 }
 
 local CONT = { [0] = 1415, [1] = 1414 }
-local ARRIVE, OPENED = 15, 30
+local ARRIVE, OPENED, LEAVE = 15, 30, 50
 local ICON = {
 	vendor = "Interface\\GossipFrame\\VendorGossipIcon",
 	ah = "Interface\\Minimap\\Tracking\\Auctioneer",
 	mail = "Interface\\Minimap\\Tracking\\Mailbox",
+	bank = "Interface\\Minimap\\Tracking\\Banker",
 	npc = "Interface\\GossipFrame\\AvailableQuestIcon",
 	drop = "Interface\\TargetingFrame\\UI-TargetingFrame-Skull",
 }
 local STOPS = { vendor = true, ah = true, npc = true, drop = true }
-local OPENS = { MERCHANT_SHOW = "vendor", AUCTION_HOUSE_SHOW = "ah", MAIL_SHOW = "mail" }
+local OPENS = { MERCHANT_SHOW = "vendor", AUCTION_HOUSE_SHOW = "ah", MAIL_SHOW = "mail", BANKFRAME_OPENED = "bank" }
 local MARKER = "SuperTrackedFrame"
 local HIDE_MAX = 12
 
-local route, idx, ticker
+local route, idx, routeMap, ticker
 local own, prev, setting
-local missingCount = {}
+-- [itemID or group key] = { n = missing, mail = in your mailbox, bank = in your bank and the Account Bank }
+local need = {}
 local marker, mapWait
 
 local function Dist(x1, y1, x2, y2)
@@ -220,10 +222,17 @@ local function Fade(on)
 	end
 end
 
+-- At a mailbox or banker what is there, elsewhere what they do not cover.
+local function Left(kind, t)
+	if kind == "mail" then return t.mail > 0 end
+	if kind == "bank" then return t.bank > 0 end
+	return t.n > t.mail + t.bank
+end
+
 local function StopItems(stop)
 	local out = {}
 	for _, id in ipairs(stop.items) do
-		if missingCount[id] then out[#out + 1] = id end
+		if need[id] and Left(stop.kind, need[id]) then out[#out + 1] = id end
 	end
 	return out
 end
@@ -235,7 +244,7 @@ local function OnHitEnter(self)
 	GameTooltip:SetText(stop.name or L.KIND[stop.kind])
 	GameTooltip:AddLine(L.KIND[stop.kind], 0.8, 0.8, 0.8)
 	for _, id in ipairs(StopItems(stop)) do
-		GameTooltip:AddDoubleLine(ItemName(id), tostring(missingCount[id]), 1, 1, 1, 1, 1, 1)
+		GameTooltip:AddDoubleLine(ItemName(id), tostring(need[id].n), 1, 1, 1, 1, 1, 1)
 	end
 	GameTooltip:Show()
 end
@@ -320,105 +329,215 @@ local function Finish(done)
 	ns.Fire("YANP_ROUTE_CHANGED")
 end
 
+local function Need(n, ids)
+	local St, t = ns.Stock, { n = n, mail = 0, bank = 0 }
+	for _, id in ipairs(ids) do
+		t.mail, t.bank = t.mail + St.Mail(id), t.bank + St.Bank(id) + St.Account(id)
+	end
+	return t
+end
+
 local function ReadMissing()
-	wipe(missingCount)
-	for _, e in ipairs(ns.Profiles.Missing()) do missingCount[e.id] = e.missing end
-	for _, g in ipairs(ns.Profiles.MissingGroups()) do missingCount[g.key] = g.missing end
+	wipe(need)
+	for _, e in ipairs(ns.Profiles.Missing()) do need[e.id] = Need(e.missing, { e.id }) end
+	for _, g in ipairs(ns.Profiles.MissingGroups()) do need[g.key] = Need(g.missing, g.items) end
 end
 
 local function Wanted(stop)
 	return #StopItems(stop) > 0
 end
 
-function Waypoints.Next()
-	if not route then return end
-	ReadMissing()
-	idx = idx + 1
-	while route[idx] and not Wanted(route[idx]) do idx = idx + 1 end
-	if not route[idx] then return Finish(true) end
-	Queue()
-	ns.Fire("YANP_ROUTE_CHANGED")
+local function Key(b)
+	return b.kind .. ":" .. tostring(b.npc or b.name) .. ":" .. b.x .. ":" .. b.y
 end
 
-local function Tick()
-	local stop = route and route[idx]
-	if not stop then return end
-	local m, x, y = ns.Loc.Player()
-	local d = m and m == stop.map and Dist(x, y, stop.x, stop.y) or nil
-	if d and d <= ARRIVE then return Waypoints.Next() end
-	UpdateMarker(stop, d)
+local function NewStop(b)
+	if ToMap(b.map, b.x, b.y) then
+		return { kind = b.kind, npc = b.npc, name = b.name, map = b.map, x = b.x, y = b.y, items = {}, key = Key(b) }
+	end
+	ns.Print(L.NO_PIN:format(b.name or L.KIND[b.kind]))
 end
 
-local function NearestMail(m, x, y)
+local function Nearest(points, m, x, y)
 	local best, bd
-	for _, p in ipairs(ns.Sources.MailPoints()) do
+	for _, p in ipairs(points) do
 		local d = p.map == m and Dist(x, y, p.x, p.y)
 		if d and (not bd or d < bd) then best, bd = p, d end
 	end
 	return best
 end
 
--- One stop per shown source; items in your mailbox go to the nearest mailbox.
+-- Nearest first from x, y; a mailbox after the auction houses, as what you buy there goes to your mailbox.
+local function Order(list, x, y)
+	local out, ah = {}, 0
+	for _, s in ipairs(list) do
+		if s.kind == "ah" then ah = ah + 1 end
+	end
+	while #list > 0 do
+		local bi, bd
+		for i, s in ipairs(list) do
+			local d = Dist(x, y, s.x, s.y)
+			if (ah == 0 or s.kind ~= "mail") and (not bd or d < bd) then bi, bd = i, d end
+		end
+		local s = table.remove(list, bi)
+		if s.kind == "ah" then ah = ah - 1 end
+		out[#out + 1] = s
+		x, y = s.x, s.y
+	end
+	return out
+end
+
+-- You, or the stop at idx when you are not on the route's map.
+local function From()
+	local m, x, y = ns.Loc.Player()
+	if m == routeMap then return x, y end
+	return route[idx].x, route[idx].y
+end
+
+-- The stops from i on nearest first from where you are, without those with nothing left to fetch.
+local function Reorder(i)
+	local x, y = From()
+	local rest = {}
+	for k = i, #route do
+		if Wanted(route[k]) then rest[#rest + 1] = route[k] end
+		route[k] = nil
+	end
+	for _, s in ipairs(Order(rest, x, y)) do route[#route + 1] = s end
+end
+
+-- "Route done." only when no stop, passed ones included, has anything left to fetch.
+local function Advance()
+	ReadMissing()
+	Reorder(idx + 1)
+	idx = idx + 1
+	if not route[idx] then
+		for _, s in ipairs(route) do
+			if Wanted(s) then return Finish(false) end
+		end
+		return Finish(true)
+	end
+	Queue()
+	ns.Fire("YANP_ROUTE_CHANGED")
+end
+
+function Waypoints.Next()
+	if route then Advance() end
+end
+
+-- The route moves on when the stop has nothing left to fetch.
+local function Check()
+	ReadMissing()
+	if not Wanted(route[idx]) then Advance() end
+end
+
+-- It also moves on when you walk away from a stop you have been to.
+local function Tick()
+	local stop = route and route[idx]
+	if not stop then return end
+	local m, x, y = ns.Loc.Player()
+	local d = m and m == stop.map and Dist(x, y, stop.x, stop.y) or nil
+	if stop.reached and not (d and d <= LEAVE) then return Advance() end
+	if d and d <= ARRIVE then stop.reached = true end
+	UpdateMarker(stop, d)
+end
+
+local function WasAt(key)
+	for _, s in ipairs(route) do
+		if s.reached and s.key == key then return true end
+	end
+	return false
+end
+
+local function Has(list, v)
+	for _, x in ipairs(list) do
+		if x == v then return true end
+	end
+	return false
+end
+
+-- What is in your mailbox goes to the mailbox stop left in the route, else to the nearest mailbox unless the route
+-- has been there. True when that adds a stop.
+local function AddMail()
+	local ids = {}
+	for id, t in pairs(need) do
+		if t.mail > 0 then ids[#ids + 1] = id end
+	end
+	if #ids == 0 then return false end
+	local stop
+	for i = idx, #route do
+		if route[i].kind == "mail" then stop = route[i] end
+	end
+	local added = not stop
+	if added then
+		local x, y = From()
+		local p = Nearest(ns.Sources.MailPoints(), routeMap, x, y)
+		stop = p and not WasAt(Key(p)) and NewStop(p)
+		if not stop then return false end
+		route[#route + 1] = stop
+	end
+	for _, id in ipairs(ids) do
+		if not Has(stop.items, id) then stop.items[#stop.items + 1] = id end
+	end
+	return added
+end
+
+-- Bought at the auction house: on its way to your mailbox.
+local function Bought()
+	if not route then return end
+	ReadMissing()
+	if AddMail() and not route[idx].reached then
+		Reorder(idx)
+		Queue()
+		ns.Fire("YANP_ROUTE_CHANGED")
+	end
+	Check()
+end
+
+-- One stop per shown source; what is in your mailbox, bank or the Account Bank at the nearest mailbox or banker.
 function Waypoints.Start(missing, area)
 	local m, px, py = ns.Loc.Player()
 	if not m then return ns.Print(L.NO_POS) end
 	area = area or ns.Sources.Here()
-	local groups, list, other = {}, {}, {}
+	local stops, list, other = {}, {}, {}
 	local function Add(b, id)
 		if b.map ~= m then
 			other[#other + 1] = ItemName(id)
 			return
 		end
-		local key = b.kind .. ":" .. tostring(b.npc or b.name) .. ":" .. b.x .. ":" .. b.y
-		local g = groups[key]
-		if g == nil then
-			g = ToMap(b.map, b.x, b.y) ~= nil
-				and { kind = b.kind, npc = b.npc, name = b.name, map = b.map, x = b.x, y = b.y, items = {} }
-			groups[key] = g
-			if g then list[#list + 1] = g else ns.Print(L.NO_PIN:format(b.name or L.KIND[b.kind])) end
+		local key = Key(b)
+		local s = stops[key]
+		if s == nil then
+			s = NewStop(b) or false
+			stops[key] = s
+			if s then list[#list + 1] = s end
 		end
-		if g then g.items[#g.items + 1] = id end
+		if s then s.items[#s.items + 1] = id end
 	end
-	local mailbox = NearestMail(m, px, py)
+	local mailbox = Nearest(ns.Sources.MailPoints(), m, px, py)
+	local banker = Nearest(ns.Sources.BankPoints(), m, px, py)
+	-- Stops at the mailbox and banker; true when they do not cover what is missing.
+	local function FromStock(id, t)
+		if t.mail > 0 and mailbox then Add(mailbox, id) end
+		if t.bank > 0 and banker then Add(banker, id) end
+		return t.n > t.mail + t.bank
+	end
+	local function Buy(id, b)
+		if b and STOPS[b.kind] and b.x then Add(b, id) end
+	end
 	for _, e in ipairs(missing or ns.Profiles.Missing()) do
-		local mail = ns.Stock.Mail(e.id)
-		if mail > 0 and mailbox then Add(mailbox, e.id) end
-		if e.missing > mail + ns.Stock.Bank(e.id) + ns.Stock.Account(e.id) then
-			local b = ns.Sources.Best(e.id, m, px, py, area)
-			if b and STOPS[b.kind] and b.x then Add(b, e.id) end
-		end
+		if FromStock(e.id, Need(e.missing, { e.id })) then Buy(e.id, ns.Sources.Best(e.id, m, px, py, area)) end
 	end
-	for _, t in ipairs(ns.Profiles.MissingGroups()) do
-		local mail, stock = 0, 0
-		for _, id in ipairs(t.items) do
-			local n = ns.Stock.Mail(id)
-			mail, stock = mail + n, stock + n + ns.Stock.Bank(id) + ns.Stock.Account(id)
-		end
-		if mail > 0 and mailbox then Add(mailbox, t.key) end
-		if t.missing > stock then
-			local b = ns.Sources.GroupBest(t.items, m, px, py, area)
-			if b and STOPS[b.kind] and b.x then Add(b, t.key) end
-		end
+	for _, g in ipairs(ns.Profiles.MissingGroups()) do
+		if FromStock(g.key, Need(g.missing, g.items)) then Buy(g.key, ns.Sources.GroupBest(g.items, m, px, py, area)) end
 	end
 	if #other > 0 then ns.Print(L.OTHER:format(table.concat(other, ", "))) end
-	local stops, cx, cy = {}, px, py
-	while #list > 0 do
-		local bi, bd
-		for i, g in ipairs(list) do
-			local d = Dist(cx, cy, g.x, g.y)
-			if not bd or d < bd then bi, bd = i, d end
-		end
-		local g = table.remove(list, bi)
-		stops[#stops + 1] = g
-		cx, cy = g.x, g.y
-	end
-	if #stops == 0 then
+	if #list == 0 then
 		ns.Print(L.NONE)
 		if route then Finish(false) end
 		return
 	end
+	route, idx, routeMap = Order(list, px, py), 1, m
 	ReadMissing()
-	route, idx = stops, 1
 	if not ticker then ticker = C_Timer.NewTicker(0.25, Tick) end
 	Queue()
 	ns.Fire("YANP_ROUTE_CHANGED")
@@ -441,7 +560,7 @@ end
 
 local function OnOpened(event)
 	local stop = NearStop(OPENED)
-	if stop and stop.kind == OPENS[event] then Waypoints.Next() end
+	if stop and stop.kind == OPENS[event] then stop.reached = true end
 end
 
 local function Save()
@@ -467,17 +586,17 @@ ns.OnReady(function()
 		Resume()
 	end)
 	ns.On("PLAYER_LOGOUT", Save)
-	ns.On("MERCHANT_SHOW", OnOpened)
-	ns.On("AUCTION_HOUSE_SHOW", OnOpened)
-	ns.On("MAIL_SHOW", OnOpened)
-	ns.On("YANP_NEEDS_CHANGED", function()
-		if not route then return end
-		C_Timer.After(0, function()
+	for event in pairs(OPENS) do ns.On(event, OnOpened) end
+	for _, event in ipairs({ "YANP_NEEDS_CHANGED", "YANP_STOCK_CHANGED" }) do
+		ns.On(event, function()
 			if not route then return end
-			ReadMissing()
-			if not Wanted(route[idx]) then Waypoints.Next() end
+			C_Timer.After(0, function()
+				if route then Check() end
+			end)
 		end)
-	end)
+	end
+	ns.On("COMMODITY_PURCHASE_SUCCEEDED", Bought)
+	ns.On("AUCTION_HOUSE_PURCHASE_COMPLETED", Bought)
 	ns.On("USER_WAYPOINT_UPDATED", function()
 		if setting or not own then return end
 		local map, x, y = ReadPin()

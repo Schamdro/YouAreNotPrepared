@@ -5,8 +5,10 @@ local ACCOUNT = ACCOUNT_BANK_PANEL_TITLE or "Account bank"
 local L = {
 	TITLE = "You are not prepared!",
 	NOTHING = "Nothing is missing.",
-	ALT_CITY = "%s is in %s.",
-	ALT_SOURCE = "%s is near a source and a mailbox.",
+	ALT_CITY = "Log onto %s in %s to buy what is missing and mail it to you.",
+	ALT_MAIL = "Log onto %s to buy what is missing and mail it to you.",
+	LOG_ON = "Log onto %s to get %s.",
+	AND = " and ",
 	MISSING = "Missing items (%d)",
 	BUFFS = "Missing buffs (%d)",
 	NO_SOURCE = "No known source",
@@ -51,6 +53,7 @@ local MARKS = {
 	"|TInterface\\Icons\\UI_Warbands:12:12:0:0:64:64:5:59:5:59|t%d",
 	"|A:socialqueuing-icon-group:12:12|a%d",
 }
+local PLACES = { "mail", "bank", "account" }
 local WHITE, GREY, ORANGE = { r = 1, g = 1, b = 1 }, { r = 0.5, g = 0.5, b = 0.5 }, { r = 1, g = 0.5, b = 0.25 }
 local GOLD = { r = 1, g = 0.82, b = 0 }
 
@@ -452,10 +455,13 @@ local function Build()
 	f.context = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	f.context:SetPoint("TOP", f.title, "BOTTOM", 0, -6)
 	f.context:SetWidth(W - 40)
-	f.context:SetWordWrap(false)
 
 	f.items, f.buffs = NewSection(f), NewSection(f)
 	f.header, f.box = f.items.header, f.items.box
+
+	f.hints = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	f.hints:SetWidth(W - 28)
+	f.hints:SetJustifyH("LEFT")
 
 	f.sep = f:CreateTexture(nil, "ARTWORK")
 	f.sep:SetTexture("Interface\\Common\\UI-TooltipDivider-Transparent")
@@ -541,6 +547,18 @@ local function AddStock(e)
 	end
 end
 
+-- The first place that holds all that is still to get, else every place that holds some.
+local function Places(e)
+	local out = {}
+	for _, k in ipairs(PLACES) do
+		if e[k] > 0 then
+			if e[k] >= e.rebuy - e.have then return L.KIND[k] end
+			out[#out + 1] = L.KIND[k]
+		end
+	end
+	return table.concat(out, ", ")
+end
+
 local function Entry(item, m, x, y, area)
 	local e = { id = item.id, group = item.key ~= nil, name = item.name, items = item.items or { item.id },
 		need = item.need or item.alarm, rebuy = item.rebuy, have = item.have, missing = item.missing, sample = item.sample }
@@ -553,7 +571,38 @@ local function Entry(item, m, x, y, area)
 	else
 		e.src = ns.Sources.Best(e.id, m, x, y, area)
 	end
+	-- With the buy source's price, so that Total cost shows with nothing to buy.
+	local s = e.src
+	if e.buy == 0 and e.mail + e.bank + e.account > 0 then
+		e.src = { kind = "stock", text = Places(e), id = s and s.id, price = s and s.price }
+	end
 	return e
+end
+
+local function Join(names)
+	if #names < 2 then return names[1] end
+	return table.concat(names, ", ", 1, #names - 1) .. L.AND .. names[#names]
+end
+
+-- One line per other character that holds some of what is still to get.
+local function Hints(entries)
+	local items, names = {}, {}
+	for _, e in ipairs(entries) do
+		if not e.sample and e.buy > 0 then
+			for _, a in ipairs(e.alts) do
+				local t = items[a.name]
+				if not t then
+					t = {}
+					items[a.name], names[#names + 1] = t, a.name
+				end
+				t[#t + 1] = e.group and e.name or ItemData(e.id) or L.ITEM:format(e.id)
+			end
+		end
+	end
+	if #names == 0 then return nil end
+	table.sort(names)
+	for i, name in ipairs(names) do names[i] = L.LOG_ON:format(name, Join(items[name])) end
+	return table.concat(names, "\n")
 end
 
 local function InSet(e, set)
@@ -642,8 +691,8 @@ local function Section(sec, shown, y, title, rows)
 end
 
 local function Context()
-	if reason == "mailAltCity" and info and info.alt and info.city then return L.ALT_CITY:format(info.alt, info.city) end
-	if reason == "mailAltSource" and info and info.alt then return L.ALT_SOURCE:format(info.alt) end
+	local alt = info and info.alt
+	if alt and Opt().otherChars then return info.city and L.ALT_CITY:format(alt, info.city) or L.ALT_MAIL:format(alt) end
 	return info and info.context
 end
 
@@ -663,7 +712,7 @@ function Popup.Refresh()
 	local text = Context()
 	f.context:SetText(text or "")
 	f.context:SetShown(text ~= nil)
-	local y = text and 54 or 38
+	local y = text and 42 + f.context:GetStringHeight() or 38
 
 	local m, px, py = ns.Loc.Player()
 	local area = Area()
@@ -686,6 +735,13 @@ function Popup.Refresh()
 	f.header.stock:SetText(Counts(MARKS, " ", unpack(sum)))
 	f.header.sum = sum[1] + sum[2] + sum[3] + sum[4] > 0 and sum or nil
 	y = Section(f.items, #entries > 0, y, L.MISSING:format(#entries), function() return Rows(entries, m, px, py, area) end)
+	local hints = Hints(entries)
+	f.hints:SetShown(hints ~= nil)
+	if hints then
+		f.hints:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -y)
+		f.hints:SetText(hints)
+		y = y + f.hints:GetStringHeight() + 6
+	end
 	local both = #entries > 0 and #buffs > 0
 	f.sep:SetShown(both)
 	if both then

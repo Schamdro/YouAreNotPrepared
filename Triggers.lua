@@ -22,6 +22,7 @@ local L = {
 local SAY = { group = L.GROUP, raidGroup = L.RAID_GROUP, raid = L.RAID, ready = L.READY, start = L.START }
 local ORDER = { "cityEnter", "cityLeave", "mailAltCity", "mailAltSource", "nearSource" }
 local PROXIMITY = { "mailAltCity", "mailAltSource", "nearSource", "leaveVendor" }
+local OTHERS = { mailAltCity = true, mailAltSource = true }
 local STATES = { "area", "member", "group", "raidGroup", "raid" }
 local KEYS = { "area", "leave", "member", "group", "raidGroup", "raid", "ready", "start" }
 -- Vesprystus in Rut'theran Village flies to Darnassus.
@@ -34,6 +35,11 @@ local ready, silent, fresh, token = false, false, false, 0
 local ticker, memberTicker, queued, hidden, last, sellers, visit, watch, snap, pending, gateChanged, before, Check
 
 local function Opt() return ns.db.options end
+
+-- The mailbox triggers about another character need the Other characters setting.
+local function On(k)
+	return Opt().triggers[k] and (Opt().otherChars or not OTHERS[k])
+end
 
 local function Dist(x1, y1, x2, y2)
 	local dx, dy = x1 - x2, y1 - y2
@@ -421,7 +427,7 @@ function T.Evaluate()
 		nearSource = rose("nearSource"),
 	}
 	for _, k in ipairs(ORDER) do
-		if trig[k] and fire[k] then
+		if On(k) and fire[k] then
 			if k == "mailAltCity" then
 				local a = ns.Loc.AltsInCapital()[1]
 				if a then return Show(k, { alt = a.name, city = a.cityName }) end
@@ -439,9 +445,8 @@ function T.Evaluate()
 end
 
 local function NeedTicker()
-	local trig = Opt().triggers
 	local on = false
-	for _, k in ipairs(PROXIMITY) do on = on or trig[k] end
+	for _, k in ipairs(PROXIMITY) do on = on or On(k) end
 	return on and ns.Loc.Player() ~= nil
 end
 
