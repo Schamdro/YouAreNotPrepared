@@ -66,10 +66,15 @@ local BACKDROP = {
 
 local wins, dismissed, bought = {}, {}, {}
 local ah = { st = {}, rows = {}, byKey = {}, slots = {}, recent = {} }
-local merchantOpen, merchantShown, nearVendors, vendorKey, run, sellers, pending
+local merchantOpen, merchantShown, nearVendors, vendorKey, here, run, sellers, pending
 local Later, CanBuy, BuyRow
 
 local function Opt() return ns.db.options end
+
+local function Where()
+	local m, x, y = ns.Loc.Player()
+	return m, x, y, ns.Sources.Here()
+end
 
 local function num(v)
 	if not ns.IsSecret(v) and type(v) == "number" then return v end
@@ -163,10 +168,19 @@ local function Kind(w, m, x, y, area)
 	return v and "vendor" or nil
 end
 
--- A group's members, or the item unless it is to be bought at the auction house.
-local function VendorIds(w)
-	if w.items then return w.items end
-	return ns.Sources.Pref(w.id) ~= "ah" and { w.id } or {}
+-- What w buys from a vendor: nothing when its source is the auction house; a group whose source is a vendor only
+-- its cheapest items.
+local function VendorIds(w, m, x, y, area)
+	local kind = Kind(w, m, x, y, area)
+	if kind == "ah" then return {} end
+	if not w.items then return { w.id } end
+	if kind ~= "vendor" then return w.items end
+	local best, ids = ns.Sources.GroupBest(w.items, m, x, y, area), {}
+	for _, id in ipairs(w.items) do
+		local s = ns.Sources.GroupBest({ id }, m, x, y, area)
+		if s and s.kind == "vendor" and s.price <= best.price then ids[#ids + 1] = id end
+	end
+	return ids
 end
 
 -- A group's members whose own source is not a vendor, else all of them.
@@ -179,13 +193,13 @@ local function AuctionIds(w, m, x, y, area)
 	return ids[1] and ids or w.items
 end
 
--- [npc] = { [itemID] = vendor point } for what is still to buy; short when it sells something below its alarm.
-local function Sellers()
+-- [npc] = { [itemID] = vendor point } for what is still to buy from a vendor; short when it sells something below its alarm.
+local function Sellers(m, x, y, area)
 	if not sellers then
 		sellers = {}
 		for _, w in ipairs(Needs()) do
 			if w.n > 0 then
-				for _, id in ipairs(VendorIds(w)) do
+				for _, id in ipairs(VendorIds(w, m, x, y, area)) do
 					for _, p in ipairs(ns.Sources.VendorsFor(id)) do
 						local t = sellers[p.npc] or {}
 						sellers[p.npc] = t
@@ -450,9 +464,9 @@ local function MerchantIndex()
 end
 
 -- Where w buys at this merchant: its item, or the group member that is cheapest here and can be bought.
-local function Offer(w, index)
+local function Offer(w, index, m, x, y, area)
 	local bi, binfo, bid, bunit
-	for _, id in ipairs(VendorIds(w)) do
+	for _, id in ipairs(VendorIds(w, m, x, y, area)) do
 		local i = index[id]
 		local info = i and C_MerchantFrame.GetItemInfo(i)
 		if type(info) == "table" then
@@ -466,10 +480,11 @@ local function Offer(w, index)
 end
 
 local function MerchantEntries(needs)
+	local m, x, y, area = Where()
 	local index, out = MerchantIndex(), {}
 	for _, w in ipairs(needs) do
 		local i, info, id
-		if w.n > 0 then i, info, id = Offer(w, index) end
+		if w.n > 0 then i, info, id = Offer(w, index, m, x, y, area) end
 		if i then
 			local lot, price, avail = math.max(1, num(info.stackCount) or 1), num(info.price) or 0, num(info.numAvailable) or -1
 			local count = math.ceil(w.n / lot) * lot
@@ -491,10 +506,11 @@ local function MerchantEntries(needs)
 end
 
 local function NearEntries(needs)
-	local s, out = Sellers(), {}
+	local m, x, y, area = Where()
+	local s, out = Sellers(m, x, y, area), {}
 	for _, w in ipairs(needs) do
 		local best, id
-		for _, item in ipairs(w.n > 0 and VendorIds(w) or {}) do
+		for _, item in ipairs(w.n > 0 and VendorIds(w, m, x, y, area) or {}) do
 			for npc in pairs(nearVendors) do
 				local p = s[npc] and s[npc][item]
 				if p and (not best or p.price < best.price) then best, id = p, item end
@@ -549,10 +565,11 @@ local function Step()
 	if not run or run.pending then return end
 	if not merchantOpen or ns.InCombat() then return StopVendor() end
 	local index = MerchantIndex()
+	local m, x, y, area = Where()
 	while run.keys[1] do
 		local w = NeedOf(run.keys[1])
 		local i, info, id
-		if w and w.n > 0 then i, info, id = Offer(w, index) end
+		if w and w.n > 0 then i, info, id = Offer(w, index, m, x, y, area) end
 		if type(info) == "table" and not info.hasExtendedCost and info.isPurchasable ~= false then
 			local lot, avail = math.max(1, num(info.stackCount) or 1), num(info.numAvailable) or -1
 			local cap = math.floor((num(GetMerchantItemMaxStack(i)) or lot) / lot) * lot
@@ -940,10 +957,11 @@ end
 local function Tick()
 	if ns.InCombat() then return end
 	local o = Opt()
-	local m, x, y = ns.Loc.Player()
+	local m, x, y, area = Where()
+	if area ~= here then sellers = nil end
 	local found, keys, new = nil, {}, false
 	if m and o.buyVendor then
-		local s = Sellers()
+		local s = Sellers(m, x, y, area)
 		for _, p in ipairs(ns.Sources.Near("vendor", m, x, y, o.range)) do
 			if s[p.npc] and s[p.npc].short and not (found and found[p.npc] ~= nil) then
 				found = found or {}
@@ -956,8 +974,8 @@ local function Tick()
 	table.sort(keys)
 	local key = table.concat(keys, ",")
 	local near = m ~= nil and o.buyAuction and ns.Sources.Near("ah", m, x, y, o.range)[1] ~= nil
-	if key ~= vendorKey or near ~= ah.near then
-		vendorKey, nearVendors, ah.near = key, found, near
+	if key ~= vendorKey or near ~= ah.near or area ~= here then
+		vendorKey, nearVendors, ah.near, here = key, found, near, area
 		if new or not (found or merchantOpen) then dismissed.vendor = nil end
 		if not (near or ah.open) then dismissed.ah, ah.st = nil, {} end
 		Refresh()
@@ -988,14 +1006,13 @@ local function UpdateTicker()
 end
 
 ns.OnReady(function()
-	for _, ev in ipairs({ "YANP_NEEDS_CHANGED", "YANP_STOCK_CHANGED", "YANP_SOURCES_CHANGED" }) do
+	for _, ev in ipairs({ "YANP_NEEDS_CHANGED", "YANP_STOCK_CHANGED", "YANP_SOURCES_CHANGED", "YANP_PRICES_CHANGED" }) do
 		ns.On(ev, function()
 			for id in pairs(bought) do Left(id) end
 			sellers = nil
 			Later()
 		end)
 	end
-	ns.On("YANP_PRICES_CHANGED", Later)
 	ns.On("MERCHANT_UPDATE", Later)
 	ns.On("GET_ITEM_INFO_RECEIVED", Loaded)
 	ns.On("ITEM_DATA_LOAD_RESULT", Loaded)

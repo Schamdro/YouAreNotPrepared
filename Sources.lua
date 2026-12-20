@@ -420,7 +420,7 @@ end
 
 local function NpcID()
 	local g = plain(UnitGUID("npc"), "string")
-	local kind, id = g and g:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)")
+	local kind, id = (g or ""):match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)")
 	if kind == "Creature" or kind == "Vehicle" then return tonumber(id) end
 end
 S.NpcID = NpcID
