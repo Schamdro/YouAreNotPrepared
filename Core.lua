@@ -222,6 +222,15 @@ function ns.Money(copper)
 	return ("%dc"):format(c)
 end
 
+-- Asks the client to load an item, but not again once a load of it failed.
+local failed = {}
+function ns.LoadItem(id)
+	if not failed[id] then C_Item.RequestLoadItemDataByID(id) end
+end
+ns.On("ITEM_DATA_LOAD_RESULT", function(_, id, ok)
+	if not ok then failed[id] = true end
+end)
+
 function ns.InCombat()
 	local a = UnitAffectingCombat("player")
 	local b = InCombatLockdown()

@@ -302,7 +302,7 @@ local function InitRow(row, e)
 		return
 	end
 	local name, _, quality = C_Item.GetItemInfo(e.id)
-	if not name then C_Item.RequestLoadItemDataByID(e.id) end
+	if not name then ns.LoadItem(e.id) end
 	row.icon:SetTexture(C_Item.GetItemIconByID(e.id) or QUESTION)
 	row.icon:SetDesaturated(e.grey and true or false)
 	name = name or L.ITEM:format(e.id)

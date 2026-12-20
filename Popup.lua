@@ -78,7 +78,7 @@ end
 
 local function ItemData(id)
 	local name, link, quality = C_Item.GetItemInfo(id)
-	if not name then C_Item.RequestLoadItemDataByID(id) end
+	if not name then ns.LoadItem(id) end
 	return name, link, quality
 end
 

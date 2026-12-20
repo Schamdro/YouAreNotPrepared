@@ -4,6 +4,7 @@ local B = {}; ns.Buffs = B
 local L = {
 	SPELL = "Spell %d",
 	ITEM = "Item %d",
+	MORE = "%s and %d more",
 	GIVE = "%s can give you %s.",
 	GIVE_MORE = "%s can give you %s and %d more.",
 }
@@ -129,7 +130,7 @@ function B.Key(id)
 	return owner[id] or id
 end
 
--- The first consumable that gives a buff which is not a listed one.
+-- The consumable that gives a buff which is not a listed one; when several do, the first and how many more.
 local itemOf
 function B.Item(id)
 	if not itemOf then
@@ -137,7 +138,10 @@ function B.Item(id)
 		for name, item in ns.ItemNames:gmatch("\n([^\t]*)\t(%d+)") do names[tonumber(item)] = name end
 		itemOf = {}
 		for aura, items in pairs(ns.ItemAuras) do
-			if not D.buffs[owner[aura] or aura] then itemOf[aura] = names[items[1]] end
+			if not D.buffs[owner[aura] or aura] then
+				local name = names[items[1]]
+				itemOf[aura] = #items > 1 and L.MORE:format(name, #items - 1) or name
+			end
 		end
 	end
 	return itemOf[id]
@@ -233,6 +237,9 @@ function B.Missing()
 		elseif b and b.class then
 			src = not b.self and ClassSource(b.class, b.party) or nil
 			show = src ~= nil
+		elseif not b then
+			local item = B.Item(l.key)
+			src = item and { kind = "item", text = item }
 		end
 		if show then
 			list[#list + 1] = { key = l.key, name = b and b.name or Str(C_Spell.GetSpellName(l.key)) or L.SPELL:format(l.key),

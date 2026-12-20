@@ -725,7 +725,7 @@ local function Compute()
 				names[id] = name:lower()
 			else
 				waitingName[id] = true
-				C_Item.RequestLoadItemDataByID(id)
+				ns.LoadItem(id)
 			end
 		end
 	end

@@ -229,6 +229,17 @@ local function ShowMatches(box, list, fill)
 	box:UpdateSearchPreview(true, true, n)
 end
 
+-- Searches again for the same text and keeps the chosen match, else row 1.
+local function Refind(box, find, learn)
+	local was = box.matches[box.selectedIndex]
+	find(box, learn)
+	local i = 1
+	for k, e in ipairs(box.matches) do
+		if was and e.id == was.id then i = k end
+	end
+	box:SetSearchPreviewSelection(i)
+end
+
 -- The row Editor.Show marked.
 local function Marked(e)
 	return mark ~= nil and mark.tab == cur and e.id == mark.id
@@ -617,7 +628,7 @@ end
 
 local function Entry(id, e)
 	local name, _, quality = C_Item.GetItemInfo(id)
-	if not name then C_Item.RequestLoadItemDataByID(id) end
+	if not name then ns.LoadItem(id) end
 	e.id, e.name, e.quality, e.pid, e.mid = id, name, quality, sel.pid, sel.mid
 	return e
 end
@@ -959,6 +970,10 @@ end
 local function BuildBuffs(p)
 	f.buffs, f.buffsEmpty = ListArea(p, BuffRow, T.NO_BUFFS)
 	f.buffBox = SearchBox(p, T.BUFF_HINT, FindBuffs, BuffEnter, PickBuff)
+	f.buffBox:RegisterUnitEvent("UNIT_AURA", "player")
+	f.buffBox:HookScript("OnEvent", function(self)
+		if self:HasFocus() then Refind(self, FindBuffs) end
+	end)
 	f.addBuff = Button(p, T.ADD_BUFF, 110)
 	f.addBuff:SetPoint("LEFT", f.buffBox, "RIGHT", 6, 0)
 	f.addBuff:SetScript("OnClick", BuffMenu)
@@ -1529,11 +1544,11 @@ local function Build()
 		C_Timer.After(0.2, function()
 			pending = false
 			Editor.Refresh()
-			if f.addBox:HasFocus() then FindItems(f.addBox) end
+			if f.addBox:HasFocus() then Refind(f.addBox, FindItems) end
 		end)
 	end)
 	ns.On("BAG_UPDATE_DELAYED", function()
-		if f.addBox:HasFocus() then FindItems(f.addBox, true) end
+		if f.addBox:HasFocus() then Refind(f.addBox, FindItems, true) end
 	end)
 end
 
