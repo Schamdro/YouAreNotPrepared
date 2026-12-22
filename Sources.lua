@@ -1,7 +1,7 @@
 local ADDON, ns = ...
 local S = {}; ns.Sources = S
 
-local CELL, MERGE, KNOWN, MAX_READS = 250, 30, 10, 5
+local CELL, MERGE, KNOWN, MAX_READS, HONORED = 250, 30, 10, 5, 5
 local CITIES = { 1453, 1454, 1455, 1456, 1457, 1458 }
 local PREFS = { vendor = true, ah = true }
 local FLAGS = { vendor = "v", ah = "a", bank = "b" }
@@ -14,6 +14,8 @@ local parsed = {}    -- [itemID] = { repF, repR, price, sells = { { npc, stock, 
 local repCache = {}
 local all = {}       -- [kind] = { point, ... }, usable points only
 local conts = {}     -- [uiMapID] = continent or false
+local bound, loading = {}, {}
+local repOf          -- [npc] = factionID of the vendor's reputation
 
 local function plain(v, t)
 	if issecretvalue and issecretvalue(v) then return nil end
@@ -151,7 +153,6 @@ local function AllPoints(kind)
 	return out
 end
 
-function S.AuctionPoints() return AllPoints("ah") end
 function S.MailPoints() return AllPoints("mail") end
 function S.BankPoints() return AllPoints("bank") end
 
@@ -166,7 +167,7 @@ local function ParseItem(id)
 			local price, count, f, r = head:match("^(%d+),(%d+),?(%d*):?(%d*)")
 			price, count = tonumber(price), tonumber(count)
 			if price and count and count > 0 then
-				v = { price = price / count, repF = tonumber(f), repR = tonumber(r), sells = {} }
+				v = { price = price / count, lot = price, count = count, repF = tonumber(f), repR = tonumber(r), sells = {} }
 				for entry in list:gmatch("[^;]+") do
 					local npc = tonumber(entry:match("^(%d+)"))
 					if npc then
@@ -191,6 +192,19 @@ local function AddVendor(out, npc, price, stock)
 	end
 end
 
+-- Honored or better with the vendor's faction takes a tenth off the lot, rounded down.
+local function Shipped(npc, v)
+	if not repOf then
+		repOf = {}
+		for f, list in pairs(ns.VendorRep) do
+			for id in list:gmatch("%d+") do repOf[tonumber(id)] = f end
+		end
+	end
+	local f = repOf[npc]
+	if f and RepOK(f, HONORED) then return (v.lot - floor(v.lot / 10)) / v.count end
+	return v.price
+end
+
 -- One entry per usable vendor spawn point.
 function S.VendorsFor(itemID)
 	local out = {}
@@ -198,7 +212,7 @@ function S.VendorsFor(itemID)
 	local learnedV = ns.db.learned.vendors
 	if v and RepOK(v.repF, v.repR) then
 		for _, s in ipairs(v.sells) do
-			if not learnedV[s.npc] and RepOK(s.repF, s.repR) then AddVendor(out, s.npc, v.price, s.stock) end
+			if not learnedV[s.npc] and RepOK(s.repF, s.repR) then AddVendor(out, s.npc, Shipped(s.npc, v), s.stock) end
 		end
 	end
 	for npc, it in pairs(learnedSells[itemID] or {}) do
@@ -222,8 +236,24 @@ local function Nearest(list, map, x, y)
 	return list[1], nil, true
 end
 
+-- Binds when picked up or is a quest item; an item not loaded yet counts as not bound.
+function S.Bound(id)
+	local b = bound[id]
+	if b == nil then
+		if not C_Item.GetItemInfo(id) then
+			loading[id] = true
+			ns.LoadItem(id)
+			return false
+		end
+		local bind = select(14, C_Item.GetItemInfo(id))
+		b = bind == Enum.ItemBind.OnAcquire or bind == Enum.ItemBind.Quest
+		bound[id] = b
+	end
+	return b
+end
+
 local function AuctionPrice(itemID)
-	local p = ns.Prices and ns.Prices.Get(itemID)
+	local p = not S.Bound(itemID) and ns.Prices and ns.Prices.Get(itemID)
 	return type(p) == "number" and p > 0 and p or nil
 end
 
@@ -268,18 +298,6 @@ function S.HasNearby(itemID, map, x, y, range)
 	return AuctionPrice(itemID) ~= nil and S.Near("ah", map, x, y, range)[1] ~= nil
 end
 
--- A vendor or, with an auction price, an auction house inside the zone map uiMapID.
-function S.HasInMap(itemID, map, uiMapID)
-	for _, p in ipairs(S.VendorsFor(itemID)) do
-		if p.map == map and InArea(p.pt, uiMapID) then return true end
-	end
-	if not AuctionPrice(itemID) then return false end
-	for _, p in ipairs(AllPoints("ah")) do
-		if p.map == map and InArea(p, uiMapID) then return true end
-	end
-	return false
-end
-
 -- Cheapest point, nearest among equal prices; with an area only points inside it.
 local function Cheapest(list, map, x, y, area)
 	local best, bp, bd
@@ -316,6 +334,7 @@ local function BuySource(itemID, map, x, y, area, pref)
 	end
 	if useAH then
 		local src = Src("ah", a or Nearest(ahs, map, x, y), ahPrice, map, x, y)
+		src.inArea = a ~= nil
 		local c = Cheapest(vendors, map, x, y)
 		if c and c.price < ahPrice then src.orange, src.other = true, Src("vendor", c, c.price, map, x, y) end
 		return src
@@ -323,6 +342,7 @@ local function BuySource(itemID, map, x, y, area, pref)
 	local p = v or Nearest(vendors, map, x, y)
 	if not p then return nil end
 	local src = Src("vendor", p, p.price, map, x, y)
+	src.inArea = v ~= nil
 	if ahs[1] and ahPrice < p.price then
 		src.orange, src.other = true, Src("ah", a or Nearest(ahs, map, x, y), ahPrice, map, x, y)
 	end
@@ -375,14 +395,30 @@ local function Cheaper(a, b)
 	return (a.dist or math.huge) < (b.dist or math.huge)
 end
 
--- The cheapest vendor or auction source of the members, preferences aside; without one the first member with any source.
+-- The cheapest vendor or auction source of the members in the area, orange when one elsewhere is cheaper; without
+-- one in the area the cheapest of all. Preferences aside. Without any, the first member with another source.
 function S.GroupBest(ids, map, x, y, area)
-	local list, best = {}, nil
+	local list, best, near, far = {}, nil, nil, nil
 	for i, id in ipairs(ids) do list[i] = id end
 	table.sort(list)
 	for _, id in ipairs(list) do
 		local src = BuySource(id, map, x, y, area)
-		if src and (not best or Cheaper(src, best)) then best, src.id = src, id end
+		if src then
+			src.id = id
+			if not best or Cheaper(src, best) then best = src end
+			if src.inArea and (not near or Cheaper(src, near)) then near = src end
+			if not src.inArea and (not far or Cheaper(src, far)) then far = src end
+			local o = src.other
+			if o then
+				o.id = id
+				if not far or Cheaper(o, far) then far = o end
+			end
+		end
+	end
+	if near then
+		near.orange, near.other = nil, nil
+		if far and far.price < near.price then near.orange, near.other = true, far end
+		return near
 	end
 	if not best then
 		for _, id in ipairs(list) do
@@ -399,6 +435,7 @@ end
 
 function S.Pref(itemID)
 	local v = ns.db.prefs[itemID]
+	if v == "ah" and S.Bound(itemID) then return nil end
 	return PREFS[v] and v or nil
 end
 
@@ -411,8 +448,7 @@ end
 function S.Here()
 	local city = ns.Loc.Capital()
 	if city then return city end
-	local ok, id = pcall(C_Map.GetBestMapForUnit, "player")
-	id = ok and plain(id, "number") or nil
+	local id = plain(C_Map.GetBestMapForUnit("player"), "number")
 	local zone = Enum.UIMapType.Zone
 	for _ = 1, 6 do
 		local info = id and C_Map.GetMapInfo(id)
@@ -454,7 +490,6 @@ local function LearnNpc(store, npc, m, x, y)
 	if type(e) ~= "table" or type(e.pts) ~= "table" then e = { pts = {} }; store[npc] = e end
 	e.name = NpcName() or e.name
 	e.side = e.side or ShippedSide(npc) or MySide()
-	e.t = GetServerTime()
 	AddSpot(e.pts, m, floor(x + 0.5), floor(y + 0.5))
 	return e
 end
@@ -537,10 +572,21 @@ end)
 
 ns.On("UPDATE_FACTION", function() repCache = {} end)
 
+ns.On("ITEM_DATA_LOAD_RESULT", function(_, id, ok)
+	if not loading[id] then return end
+	loading[id] = nil
+	if ok and S.Bound(id) then ns.Fire("YANP_SOURCES_CHANGED") end
+end)
+
 ns.OnReady(function()
 	local L = ns.db.learned
 	for _, k in ipairs({ "vendors", "ah", "mail", "bank" }) do
 		if type(L[k]) ~= "table" then L[k] = {} end
+	end
+	for _, k in ipairs({ "vendors", "ah" }) do
+		for _, e in pairs(L[k]) do
+			if type(e) == "table" then e.t = nil end
+		end
 	end
 	S.Build()
 end)

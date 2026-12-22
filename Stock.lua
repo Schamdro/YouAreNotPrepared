@@ -5,7 +5,7 @@ ns.Stock = S
 local IsSecret = ns.IsSecret
 local ACCOUNT = Enum.BankType.Account
 local stock, queued, bankOpen, mailOpen
-local commodity, auctions = nil, {}
+local commodity, auctions, sending = nil, {}, nil
 
 local function Listed()
 	local ids = {}
@@ -96,7 +96,7 @@ local function Scan()
 	if account and not Same(ns.db.accountBank, account) then
 		ns.db.accountBank, changed = account, true
 	end
-	stock.time = GetServerTime()
+	ns.char.held.bags = S.Held()
 	if changed then ns.Fire("YANP_STOCK_CHANGED") end
 end
 
@@ -115,6 +115,7 @@ ns.OnReady(function()
 	for _, key in ipairs({ "bags", "bank", "mail" }) do
 		if type(s[key]) ~= "table" then s[key] = {} end
 	end
+	s.time = nil
 	ns.char.stock, stock = s, s
 	if type(ns.char.held) ~= "table" then ns.char.held = {} end
 	Queue()
@@ -142,11 +143,6 @@ end)
 ns.On("MAIL_CLOSED", function()
 	Flush()
 	mailOpen = false
-end)
-ns.On("PLAYER_LOGOUT", function()
-	if not stock then return end
-	Scan()
-	ns.char.held.bags = S.Held()
 end)
 
 local function Bought(b)
@@ -185,6 +181,42 @@ ns.On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auctionID)
 	auctions[auctionID] = nil
 	Bought(b)
 end)
+
+-- The whole name without case, outer spaces and realm.
+local function Plain(name)
+	return strtrim(name:match("^[^-]*")):lower()
+end
+
+-- Mail to one of your characters waits in its mailbox once the game confirms it.
+hooksecurefunc("SendMail", function(name)
+	sending = nil
+	local want = Plain(name)
+	for key in pairs(ns.db.chars) do
+		if key ~= ns.charKey and Plain(key) == want then sending = { to = key, items = {} } end
+	end
+	if not sending then return end
+	for i = 1, ATTACHMENTS_MAX_SEND do
+		local _, id, _, count = GetSendMailItem(i)
+		if id and count then Add(sending.items, id, count) end
+	end
+end)
+
+ns.On("MAIL_SEND_SUCCESS", function()
+	local m = sending
+	sending = nil
+	local c = m and ns.db.chars[m.to]
+	if not (c and c.stock) then return end
+	local ids, any = Listed(), false
+	for id, n in pairs(m.items) do
+		if ids[id] then
+			Add(c.stock.mail, id, n)
+			any = true
+		end
+	end
+	if any then ns.Fire("YANP_STOCK_CHANGED") end
+end)
+
+ns.On("MAIL_FAILED", function() sending = nil end)
 
 S.Listed = Listed
 
@@ -231,8 +263,10 @@ function S.Others()
 	return out
 end
 
+-- Soulbound items never count on them.
 function S.Alts(itemID)
 	local out = {}
+	if ns.Sources.Bound(itemID) then return out end
 	for key, c in pairs(S.Others()) do
 		local s = c.stock
 		local a = { name = key, bags = Count(s.bags, itemID), bank = Count(s.bank, itemID), mail = Count(s.mail, itemID) }

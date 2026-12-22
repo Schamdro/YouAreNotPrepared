@@ -6,6 +6,7 @@ local T = {
 	NEW_PROFILE = "New profile",
 	NEW_MODE = "New mode",
 	COPY = " (copy)",
+	BASE = "Base",
 }
 
 local FIELDS = { "items", "rebuy", "groups", "buffs", "time", "raids", "trig" }
@@ -177,7 +178,12 @@ end
 local function CleanTab(t)
 	if type(t) ~= "table" then return nil end
 	local tab = { mode = MODES[t.mode] and t.mode or "all" }
-	for _, k in ipairs(OPTS) do tab[k] = CleanAreas(t[k]) end
+	local kept = {}
+	for _, k in ipairs(OPTS) do
+		tab[k] = CleanAreas(t[k])
+		if not tab[k] and type(t.kept) == "table" then kept[k] = CleanAreas(t.kept[k]) end
+	end
+	if next(kept) then tab.kept = kept end
 	for _, k in ipairs(FLAGS) do
 		if t[k] then tab[k] = true end
 	end
@@ -291,9 +297,36 @@ function P.GetList(pid, mid)
 	return p.modes[mid]
 end
 
+local function Names(kind, pid, mid)
+	if kind == "profile" then return ns.db.profiles end
+	local list = P.GetList(pid, kind == "group" and mid or nil)
+	return list and list[kind == "mode" and "modes" or "groups"]
+end
+
+-- Whether a profile, a mode of profile pid or a group of list pid, mid other than own has the name. Base is no mode name.
+function P.Taken(kind, name, own, pid, mid)
+	name = CleanName(name)
+	if not name then return false end
+	name = name:lower()
+	if kind == "mode" and name == T.BASE:lower() then return true end
+	for id, t in pairs(Names(kind, pid, mid) or {}) do
+		if id ~= own and t.name:lower() == name then return true end
+	end
+	return false
+end
+
+local function Unique(kind, name, pid, mid)
+	local out, n = name, 1
+	while P.Taken(kind, out, nil, pid, mid) do
+		n = n + 1
+		out = name .. " " .. n
+	end
+	return out
+end
+
 function P.Create(name)
 	local pid = NewId()
-	ns.db.profiles[pid] = { name = CleanName(name, T.NEW_PROFILE), items = {}, rebuy = {}, groups = {}, buffs = {}, raids = {},
+	ns.db.profiles[pid] = { name = Unique("profile", CleanName(name, T.NEW_PROFILE)), items = {}, rebuy = {}, groups = {}, buffs = {}, raids = {},
 		modes = {} }
 	Changed()
 	return pid
@@ -302,7 +335,7 @@ end
 function P.Rename(pid, name)
 	local p = ns.db.profiles[pid]
 	name = CleanName(name)
-	if not p or not name then return false end
+	if not p or not name or P.Taken("profile", name, pid) then return false end
 	p.name = name
 	Changed()
 	return true
@@ -320,7 +353,7 @@ function P.Copy(pid)
 	local src = ns.db.profiles[pid]
 	if not src then return nil end
 	local new = NewId()
-	local p = CopyList(src, src.name .. T.COPY)
+	local p = CopyList(src, Unique("profile", src.name .. T.COPY))
 	p.modes = {}
 	for _, m in pairs(src.modes) do
 		p.modes[NewId()] = CopyList(m, m.name)
@@ -350,7 +383,7 @@ function P.CreateMode(pid, name)
 	local p = ns.db.profiles[pid]
 	if not p then return nil end
 	local mid = NewId()
-	p.modes[mid] = { name = CleanName(name, T.NEW_MODE), items = {}, rebuy = {}, groups = {}, buffs = {}, raids = {} }
+	p.modes[mid] = { name = Unique("mode", CleanName(name, T.NEW_MODE), pid), items = {}, rebuy = {}, groups = {}, buffs = {}, raids = {} }
 	Changed()
 	return mid
 end
@@ -359,7 +392,7 @@ function P.RenameMode(pid, mid, name)
 	local p = ns.db.profiles[pid]
 	local m = p and p.modes[mid]
 	name = CleanName(name)
-	if not m or not name then return false end
+	if not m or not name or P.Taken("mode", name, mid, pid) then return false end
 	m.name = name
 	Changed()
 	return true
@@ -426,17 +459,10 @@ function P.GroupOf(pid, mid, itemID)
 	end
 end
 
-local function NameFree(list, name, gid)
-	for id, g in pairs(list.groups) do
-		if id ~= gid and g.name == name then return false end
-	end
-	return true
-end
-
 function P.CreateGroup(pid, mid, name)
 	local list = P.GetList(pid, mid)
 	name = CleanName(name)
-	if not list or not name or not NameFree(list, name) then return nil end
+	if not list or not name or P.Taken("group", name, nil, pid, mid) then return nil end
 	local gid = 1
 	for id in pairs(list.groups) do gid = math.max(gid, id + 1) end
 	list.groups[gid] = { name = name, alarm = 1, rebuy = 1, items = {} }
@@ -448,7 +474,7 @@ function P.RenameGroup(pid, mid, gid, name)
 	local list = P.GetList(pid, mid)
 	local g = list and list.groups[gid]
 	name = CleanName(name)
-	if not g or not name or not NameFree(list, name, gid) then return false end
+	if not g or not name or P.Taken("group", name, gid, pid, mid) then return false end
 	g.name = name
 	Changed()
 	return true

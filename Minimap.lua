@@ -24,6 +24,7 @@ local T = {
 local BUTTON_NAME = "YouAreNotPreparedMinimapButton"
 local ICON = "Interface\\Icons\\INV_Misc_Bag_07_Green"
 local EDGE_OFFSET = 5
+local GREY = "|cff808080%s|r"
 
 local MINIMAP_SHAPES = {
 	["ROUND"] = { true, true, true, true },
@@ -162,11 +163,11 @@ end
 local function OnEnter(self)
 	GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 	GameTooltip:AddLine(T.TITLE, 1, 0.82, 0)
-	local names, modes = {}, {}
-	for _, pid in ipairs(ns.Profiles.Active()) do
-		names[#names + 1] = ns.Profiles.Get(pid).name
-		for _, m in ipairs(ns.Profiles.Modes(pid)) do
-			if ns.Profiles.IsModeActive(pid, m.id) then modes[#modes + 1] = m.name end
+	local P, names, modes = ns.Profiles, {}, {}
+	for _, pid in ipairs(P.Active()) do
+		names[#names + 1] = P.Get(pid).name
+		for _, m in ipairs(P.Modes(pid)) do
+			if P.IsModeActive(pid, m.id) then modes[#modes + 1] = P.Counts(pid, m.id) and m.name or GREY:format(m.name) end
 		end
 	end
 	if #names > 0 then
@@ -178,7 +179,7 @@ local function OnEnter(self)
 	local n, b = #ns.Profiles.Missing() + #ns.Profiles.MissingGroups(), #ns.Buffs.Missing()
 	if n > 0 then GameTooltip:AddLine(T.MISSING:format(n), 1, 0.45, 0.4) end
 	if b > 0 then GameTooltip:AddLine(T.MISSING_BUFFS:format(b), 1, 0.45, 0.4) end
-	if n + b == 0 then GameTooltip:AddLine(T.NOTHING, 0.35, 1, 0.35) end
+	if n + b == 0 and #names > 0 then GameTooltip:AddLine(T.NOTHING, 0.35, 1, 0.35) end
 	GameTooltip:AddLine(T.HINT_LEFT, 0.8, 0.8, 0.8)
 	GameTooltip:AddLine(T.HINT_RIGHT, 0.8, 0.8, 0.8)
 	GameTooltip:Show()
@@ -212,6 +213,9 @@ local function Create()
 	b:SetScript("OnClick", OnClick)
 	b:SetScript("OnDragStart", OnDragStart)
 	b:SetScript("OnDragStop", OnDragStop)
+	b:SetScript("OnHide", function(self)
+		if self:GetScript("OnUpdate") then OnDragStop(self) end
+	end)
 	b:SetScript("OnEnter", OnEnter)
 	b:SetScript("OnLeave", GameTooltip_Hide)
 	MinimapButton.button = b
@@ -224,7 +228,6 @@ function MinimapButton.Refresh()
 		Place(b, SavedAngle())
 		b:Show()
 	else
-		b:SetScript("OnUpdate", nil)
 		b:Hide()
 	end
 end

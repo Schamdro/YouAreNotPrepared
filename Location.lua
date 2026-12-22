@@ -12,15 +12,14 @@ local function plain(v, t)
 end
 
 local function InInstance()
-	local ok, inside = pcall(IsInInstance)
-	if not ok or (issecretvalue and issecretvalue(inside)) then return true end
+	local inside = IsInInstance()
+	if issecretvalue and issecretvalue(inside) then return true end
 	return inside == true
 end
 
 function Loc.Player()
 	if InInstance() then return nil end
-	local ok, x, y, _, m = pcall(UnitPosition, "player")
-	if not ok then return nil end
+	local x, y, _, m = UnitPosition("player")
 	x, y, m = plain(x, "number"), plain(y, "number"), plain(m, "number")
 	if not (x and y and m) or math.abs(x) > 100000 or math.abs(y) > 100000 then return nil end
 	return m, x, y
@@ -29,8 +28,7 @@ end
 function Loc.Capital()
 	local set = CAPITALS[ns.faction]
 	if not set then return nil end
-	local ok, id = pcall(C_Map.GetBestMapForUnit, "player")
-	id = ok and plain(id, "number") or nil
+	local id = plain(C_Map.GetBestMapForUnit("player"), "number")
 	for _ = 1, 6 do
 		if not id then return nil end
 		if set[id] then return id end
@@ -60,15 +58,15 @@ function Loc.NearMail(range)
 	return NearMailAt(m, x, y, range)
 end
 
+-- In an instance the place is cleared; without a position the last one stays.
 local function Save()
 	if not ns.char then return end
+	if InInstance() then
+		ns.char.last = {}
+		return
+	end
 	local m, x, y = Loc.Player()
-	ns.char.last = {
-		m = m, x = x and math.floor(x + 0.5), y = y and math.floor(y + 0.5),
-		city = m and Loc.Capital() or nil,
-		mail = NearMailAt(m, x, y, ns.db.options.range),
-		t = GetServerTime(),
-	}
+	if m then ns.char.last = { m = m, x = math.floor(x + 0.5), y = math.floor(y + 0.5), city = Loc.Capital() } end
 end
 
 local function Others()
@@ -101,7 +99,7 @@ function Loc.AltsNearSourceAndMail(itemIDs, range)
 		local m, x, y = tonumber(l.m), tonumber(l.x), tonumber(l.y)
 		if m and x and y and NearMailAt(m, x, y, range) then
 			for _, id in ipairs(itemIDs or {}) do
-				if ns.Sources.HasNearby(id, m, x, y, range) then
+				if not ns.Sources.Bound(id) and ns.Sources.HasNearby(id, m, x, y, range) then
 					out[#out + 1] = { key = o.key, name = o.name }
 					break
 				end
@@ -111,10 +109,10 @@ function Loc.AltsNearSourceAndMail(itemIDs, range)
 	return out
 end
 
-for _, ev in ipairs({ "PLAYER_LOGOUT", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "PLAYER_ENTERING_WORLD" }) do
+for _, ev in ipairs({ "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "PLAYER_ENTERING_WORLD" }) do
 	ns.On(ev, Save)
 end
 
 ns.OnReady(function()
-	C_Timer.NewTicker(30, Save)
+	C_Timer.NewTicker(5, Save)
 end)

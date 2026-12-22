@@ -9,14 +9,18 @@ local T = {
 	NEW_PROFILE = "New profile",
 	CREATE = "Create",
 	RENAME = "Rename",
+	RENAME_PROFILE = "Rename profile",
+	RENAME_MODE = "Rename mode",
+	TAKEN = "Name already used.",
 	COPY = "Copy",
 	DELETE = "Delete",
-	CONFIRM = "Confirm",
-	NAME_HINT = "Name, then Enter",
+	DELETE_PROFILE_ASK = "Do you want to delete the profile %s?",
+	DELETE_MODE_ASK = "Do you want to delete the mode %s?",
 	EMPTY = "Create a profile to start.",
 	USE_ON = "Use on",
 	TALENTS = "Active with talents:",
 	ALSO = "Also used by: %s",
+	USED = "Used by: %s",
 	MODE = "Mode",
 	ACTIVE = "Active",
 	BASE = "Base",
@@ -40,7 +44,7 @@ local T = {
 	NEW_GROUP = "New group",
 	RENAME_GROUP = "Rename group",
 	DELETE_GROUP = "Delete group",
-	DELETE_ASK = "Do you want to delete the item group %s?",
+	DELETE_GROUP_ASK = "Do you want to delete the item group %s?",
 	BUFFS = "Buffs",
 	ADD_BUFF = "Add buff",
 	BUFF_HINT = "Buff name",
@@ -58,6 +62,7 @@ local T = {
 	ONCE = "Once",
 	ADD_SPAN = "Add a time span",
 	DELETE_SPAN = "Delete span",
+	DELETE_SPAN_ASK = "Do you want to delete the time span %s?",
 	FROM = "From",
 	TO = "To",
 	RAIDS = "Raids",
@@ -86,7 +91,7 @@ local POINTS = {
 local f
 local sel = {}
 local pending = false
-local drag, mark
+local drag, mark, moving
 local tabs, cur = {}, "items"
 local sched, spans
 
@@ -106,7 +111,6 @@ local function Button(parent, text, w)
 	local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
 	b:SetSize(w, 22)
 	b:SetText(text)
-	b.label = text
 	return b
 end
 
@@ -115,12 +119,6 @@ local function EditBox(parent, w)
 	e:SetSize(w, 20)
 	e:SetAutoFocus(false)
 	return e
-end
-
-local function Placeholder(box, text)
-	local fs = Font(box, "GameFontDisable", text)
-	fs:SetPoint("LEFT", 2, 0)
-	box:HookScript("OnTextChanged", function(self) fs:SetShown(self:GetText() == "") end)
 end
 
 local function Colour(fs, quality)
@@ -256,35 +254,6 @@ local function Fill(box, empty, rows)
 	end)
 end
 
-local function NameBox(parent, w)
-	local e = EditBox(parent, w)
-	e:Hide()
-	Placeholder(e, T.NAME_HINT)
-	e:SetScript("OnEnterPressed", function(self)
-		local name, done = strtrim(self:GetText()), self.done
-		self.done = nil
-		self:Hide()
-		if done and name ~= "" then done(name) end
-	end)
-	e:SetScript("OnEscapePressed", function(self)
-		self.done = nil
-		self:Hide()
-	end)
-	e:HookScript("OnEditFocusLost", function(self)
-		self.done = nil
-		self:Hide()
-	end)
-	return e
-end
-
-local function Ask(box, text, done)
-	box.done = done
-	box:Show()
-	box:SetText(text)
-	box:SetFocus()
-	box:HighlightText()
-end
-
 local function Dialog(name, ok, cancel)
 	local d = CreateFrame("Frame", name, f)
 	d:SetFrameStrata("FULLSCREEN_DIALOG")
@@ -305,19 +274,28 @@ end
 
 local function NameDialog()
 	local d = Dialog(DIALOG_NAME, T.CREATE, CANCEL)
+	d:SetHeight(132)
 	d.title = Font(d, "GameFontHighlight")
 	d.title:SetPoint("TOP", 0, -20)
 	local box = EditBox(d, 260)
 	box:SetPoint("TOP", 0, -44)
+	d.taken = Font(d, "GameFontRedSmall", T.TAKEN)
+	d.taken:SetPoint("TOP", box, "BOTTOM", 0, -4)
 
 	local function Name()
 		local name = strtrim(box:GetText())
-		if name ~= "" and (not d.check or d.check(name)) then return name end
+		if name ~= "" then return name end
 	end
-	local function Update() d.ok:SetEnabled(Name() ~= nil) end
+	local function Free(name) return not d.check or d.check(name) end
+	local function Update()
+		local name = Name()
+		local free = not name or Free(name)
+		d.ok:SetEnabled(name ~= nil and free)
+		d.taken:SetShown(not free)
+	end
 	local function Accept()
 		local name = Name()
-		if not name then return end
+		if not (name and Free(name)) then return end
 		d:Hide()
 		d.done(name)
 	end
@@ -329,11 +307,12 @@ local function NameDialog()
 		box:SetText(d.initial or "")
 		Update()
 		box:SetFocus()
+		box:HighlightText()
 	end)
 	return d
 end
 
--- check(name) can refuse a name; text fills the box.
+-- check(name) is false for a name already used; text fills the box.
 local function Prompt(title, done, check, text, button)
 	local d = f.dialog
 	d:Hide()
@@ -369,49 +348,39 @@ local function ConfirmDialog()
 	return d
 end
 
-local function Disarm(b)
-	b.armed, b.token = nil, nil
-	b:SetText(b.label)
-end
-
-local function Confirm(b, key, fn)
-	if b.armed == key then
-		Disarm(b)
-		fn()
-		return
-	end
-	local token = {}
-	b.armed, b.token = key, token
-	b:SetText(T.CONFIRM)
-	C_Timer.After(4, function()
-		if b.token == token then Disarm(b) end
-	end)
+-- Yes runs yes(); the name shows in gold.
+local function AskDelete(text, name, yes)
+	local c = f.confirm
+	c.text:SetText(text:format("|cffffd100" .. name .. "|r"))
+	c.yes = yes
+	f.dialog:Hide()
+	c:Show()
 end
 
 local function SubClick(b)
 	PlaySound(SOUNDKIT.IG_CHARACTER_INFO_TAB)
 	b.row.sel = b.index
-	Disarm(b.row.del)
 	Editor.Refresh()
 end
 
--- A row of small tabs hanging on box, with "+" after the last tab and a delete button in the box.
-function Editor.SubTabs(box, addTip, delText, add, remove)
+-- A row of small tabs hanging on box, with "+" after the last tab and a delete button in the box that asks with ask.
+function Editor.SubTabs(box, addTip, delText, ask, add, remove)
 	local parent = box:GetParent()
 	parent.tabPadding, parent.minTabWidth = 6, 70
 	local row = { box = box, tabs = {}, sel = 1, count = 0 }
 	row.plus = Button(parent, "+", 24)
 	Tip(row.plus, addTip)
 	row.plus:SetScript("OnClick", function()
-		Disarm(row.del)
 		row.sel = row.count + 1
 		add()
 	end)
 	row.del = Button(box, delText, 96)
 	row.del:SetPoint("BOTTOMRIGHT", -6, 6)
-	row.del:SetScript("OnClick", function(self)
-		local i = row.sel
-		Confirm(self, row.key .. ":" .. i, function() remove(i) end)
+	row.del:SetScript("OnClick", function()
+		local i, key = row.sel, row.key
+		AskDelete(ask, row.tabs[i]:GetText(), function()
+			if row.key == key then remove(i) end
+		end)
 	end)
 	return row
 end
@@ -419,10 +388,7 @@ end
 -- One tab per word, numbered when a word repeats.
 function Editor.SyncSubTabs(row, words, locked)
 	local key = sel.pid .. ":" .. (sel.mid or 0)
-	if row.key ~= key then
-		row.key, row.sel = key, 1
-		Disarm(row.del)
-	end
+	if row.key ~= key then row.key, row.sel = key, 1 end
 	row.count = #words
 	row.sel = math.min(row.sel, row.count)
 	local parent, seen = row.box:GetParent(), {}
@@ -675,24 +641,19 @@ local function SetRebuy(d, n)
 	end
 end
 
-local function NameFree(pid, mid, gid)
-	return function(name)
-		for id, g in pairs(ns.Profiles.Groups(pid, mid) or {}) do
-			if id ~= gid and g.name == name then return false end
-		end
-		return true
-	end
+local function Free(kind, own, pid, mid)
+	return function(name) return not ns.Profiles.Taken(kind, name, own, pid, mid) end
 end
 
 local function NewGroup()
 	local pid, mid = sel.pid, sel.mid
-	Prompt(T.NEW_GROUP, function(name) ns.Profiles.CreateGroup(pid, mid, name) end, NameFree(pid, mid))
+	Prompt(T.NEW_GROUP, function(name) ns.Profiles.CreateGroup(pid, mid, name) end, Free("group", nil, pid, mid))
 end
 
 local function RenameGroup(b)
 	local d = b:GetParent().data
 	Prompt(T.RENAME_GROUP, function(name) ns.Profiles.RenameGroup(d.pid, d.mid, d.gid, name) end,
-		NameFree(d.pid, d.mid, d.gid), d.name, T.RENAME)
+		Free("group", d.gid, d.pid, d.mid), d.name, T.RENAME)
 end
 
 local function RemoveRow(b)
@@ -701,11 +662,7 @@ local function RemoveRow(b)
 		ns.Profiles.SetItem(d.pid, d.mid, d.id, 0)
 		return
 	end
-	local c = f.confirm
-	c.text:SetText(T.DELETE_ASK:format("|cffffd100" .. d.name .. "|r"))
-	c.yes = function() ns.Profiles.DeleteGroup(d.pid, d.mid, d.gid) end
-	f.dialog:Hide()
-	c:Show()
+	AskDelete(T.DELETE_GROUP_ASK, d.name, function() ns.Profiles.DeleteGroup(d.pid, d.mid, d.gid) end)
 end
 
 local function ItemEnter(row)
@@ -835,7 +792,6 @@ local function BuildItems(p)
 	group:SetPoint("LEFT", add, "RIGHT", 6, 0)
 	group:SetScript("OnClick", NewGroup)
 
-	f.confirm = ConfirmDialog()
 	f.ghost = CreateFrame("Frame", nil, f)
 	f.ghost:SetSize(24, 24)
 	f.ghost:SetFrameStrata("TOOLTIP")
@@ -852,9 +808,9 @@ local function RefreshItems()
 	Fill(f.items, f.itemsEmpty, ItemData())
 end
 
--- A consumable's buff with the consumable's name.
+-- A buff with the name of the item that gives it, unless that is the buff's name.
 local function WithItem(name, item)
-	return item and ("%s |cff808080(%s)|r"):format(name, item) or name
+	return item and item ~= name and ("%s |cff808080(%s)|r"):format(name, item) or name
 end
 
 local function BuffName(key)
@@ -1099,7 +1055,7 @@ local function BuildSchedule(p)
 	box:SetPoint("TOPLEFT", 0, -60)
 	box:SetPoint("TOPRIGHT", 0, -60)
 	box:SetHeight(146)
-	spans = Editor.SubTabs(box, T.ADD_SPAN, T.DELETE_SPAN, AddSpan, RemoveSpan)
+	spans = Editor.SubTabs(box, T.ADD_SPAN, T.DELETE_SPAN, T.DELETE_SPAN_ASK, AddSpan, RemoveSpan)
 
 	p.weekly = Check(box, T.WEEKLY, KindClick, "UIRadioButtonTemplate")
 	p.weekly:SetPoint("TOPLEFT", 10, -10)
@@ -1187,8 +1143,6 @@ end
 
 function Editor.Select(pid)
 	sel.pid, sel.mid = pid, nil
-	Disarm(f.delete)
-	Disarm(f.delMode)
 	Editor.Refresh()
 end
 
@@ -1226,7 +1180,6 @@ end
 local function ListSelected(v) return v == (sel.mid or 0) end
 local function ListSet(v)
 	sel.mid = v ~= 0 and v or nil
-	Disarm(f.delMode)
 	Editor.Refresh()
 end
 
@@ -1242,13 +1195,14 @@ local function RefreshUse()
 	local P = ns.Profiles
 	local a = P.Assigned(sel.char)[sel.pid] or {}
 	for g, cb in ipairs(f.checks) do cb:SetChecked(a[g] == true) end
+	local text = (a[1] or a[2]) and T.ALSO or T.USED
 	local names = {}
 	for key, c in pairs(ns.db.chars) do
 		local o = key ~= sel.char and P.Assigned(key)[sel.pid]
 		if o and (o[1] or o[2]) then names[#names + 1] = c.name or key end
 	end
 	table.sort(names)
-	f.also:SetText(#names > 0 and T.ALSO:format(table.concat(names, ", ")) or "")
+	f.also:SetText(#names > 0 and text:format(table.concat(names, ", ")) or "")
 end
 
 local function Off(t)
@@ -1364,6 +1318,7 @@ local function Place()
 end
 
 local function SavePlace(self)
+	moving = nil
 	self:StopMovingOrSizing()
 	self:SetUserPlaced(false)
 	local p, _, rp, x, y = self:GetPoint(1)
@@ -1388,21 +1343,29 @@ local function BuildLeft()
 	pane:SetSize(200, H - 52 - 86)
 	f.profiles = List(pane, 20, ProfileRow)
 
-	f.profileName = NameBox(f, 186)
-	f.profileName:SetPoint("BOTTOMLEFT", 18, 60)
-
 	f.dialog = NameDialog()
+	f.confirm = ConfirmDialog()
 	local new = Button(f, T.NEW, 98)
 	new:SetPoint("BOTTOMLEFT", 10, 32)
 	new:SetScript("OnClick", function()
-		Prompt(T.NEW_PROFILE, function(name) Editor.Select(ns.Profiles.Create(name)) end)
+		Prompt(T.NEW_PROFILE, function(name)
+			local P, char = ns.Profiles, sel.char
+			local first = next(P.Assigned(char)) == nil
+			local pid = P.Create(name)
+			if first then
+				P.Assign(char, pid, 1, true)
+				P.Assign(char, pid, 2, true)
+			end
+			Editor.Select(pid)
+		end, Free("profile"))
 	end)
 
 	f.rename = Button(f, T.RENAME, 98)
 	f.rename:SetPoint("LEFT", new, "RIGHT", 4, 0)
 	f.rename:SetScript("OnClick", function()
 		local pid = sel.pid
-		Ask(f.profileName, ns.Profiles.Get(pid).name, function(name) ns.Profiles.Rename(pid, name) end)
+		Prompt(T.RENAME_PROFILE, function(name) ns.Profiles.Rename(pid, name) end, Free("profile", pid),
+			ns.Profiles.Get(pid).name, T.RENAME)
 	end)
 
 	f.copy = Button(f, T.COPY, 98)
@@ -1414,9 +1377,9 @@ local function BuildLeft()
 
 	f.delete = Button(f, T.DELETE, 98)
 	f.delete:SetPoint("LEFT", f.copy, "RIGHT", 4, 0)
-	f.delete:SetScript("OnClick", function(self)
+	f.delete:SetScript("OnClick", function()
 		local pid = sel.pid
-		Confirm(self, pid, function() ns.Profiles.Delete(pid) end)
+		AskDelete(T.DELETE_PROFILE_ASK, ns.Profiles.Get(pid).name, function() ns.Profiles.Delete(pid) end)
 	end)
 
 	f.empty = Font(f, "GameFontDisable", T.EMPTY)
@@ -1470,9 +1433,6 @@ local function BuildRight()
 	f.active:SetScript("OnEnter", ActiveEnter)
 	f.active:SetScript("OnLeave", GameTooltip_Hide)
 
-	f.modeName = NameBox(r, 112)
-	f.modeName:SetPoint("TOPLEFT", 288, -117)
-
 	local newMode = Button(r, T.NEW_MODE, 90)
 	newMode:SetPoint("TOPLEFT", 0, -116)
 	newMode:SetScript("OnClick", function()
@@ -1482,21 +1442,22 @@ local function BuildRight()
 			if not mid then return end
 			ns.Profiles.SetModeActive(pid, mid, true, sel.char)
 			if sel.pid == pid then ListSet(mid) end
-		end)
+		end, Free("mode", nil, pid))
 	end)
 
 	f.renameMode = Button(r, T.RENAME, 84)
 	f.renameMode:SetPoint("LEFT", newMode, "RIGHT", 4, 0)
 	f.renameMode:SetScript("OnClick", function()
 		local pid, mid = sel.pid, sel.mid
-		Ask(f.modeName, ModeName(pid, mid), function(name) ns.Profiles.RenameMode(pid, mid, name) end)
+		Prompt(T.RENAME_MODE, function(name) ns.Profiles.RenameMode(pid, mid, name) end, Free("mode", mid, pid),
+			ModeName(pid, mid), T.RENAME)
 	end)
 
 	f.delMode = Button(r, T.DELETE_MODE, 96)
 	f.delMode:SetPoint("LEFT", f.renameMode, "RIGHT", 4, 0)
-	f.delMode:SetScript("OnClick", function(self)
+	f.delMode:SetScript("OnClick", function()
 		local pid, mid = sel.pid, sel.mid
-		Confirm(self, pid .. ":" .. mid, function() ns.Profiles.DeleteMode(pid, mid) end)
+		AskDelete(T.DELETE_MODE_ASK, ModeName(pid, mid), function() ns.Profiles.DeleteMode(pid, mid) end)
 	end)
 
 	f.body = CreateFrame("Frame", nil, r, "InsetFrameTemplate")
@@ -1520,9 +1481,15 @@ local function Build()
 	f:SetClampedToScreen(true)
 	f:EnableMouse(true)
 	f:RegisterForDrag("LeftButton")
-	f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+	f:SetScript("OnDragStart", function(self)
+		moving = true
+		self:StartMoving()
+	end)
 	f:SetScript("OnDragStop", SavePlace)
-	f:HookScript("OnHide", function() mark = nil end)
+	f:HookScript("OnHide", function(self)
+		mark = nil
+		if moving then SavePlace(self) end
+	end)
 	f:Hide()
 	tinsert(UISpecialFrames, FRAME_NAME)
 	Place()
@@ -1560,14 +1527,12 @@ function Editor.Open()
 	Editor.Refresh()
 end
 
--- A list of a profile on the tab items or buffs, with the row of id marked until another profile, mode or tab is
--- chosen or the editor closes.
+-- A list of a profile on a tab, with the row of id marked until another profile, mode or tab is chosen or the editor
+-- closes.
 function Editor.Show(pid, mid, tab, id)
 	if not f then Build() end
 	sel.pid, sel.mid, cur = pid, mid, tab
-	mark = { pid = pid, mid = mid, tab = tab, id = id, scroll = true }
-	Disarm(f.delete)
-	Disarm(f.delMode)
+	mark = id ~= nil and { pid = pid, mid = mid, tab = tab, id = id, scroll = true } or nil
 	Editor.Open()
 end
 

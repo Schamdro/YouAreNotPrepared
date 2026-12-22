@@ -1,8 +1,8 @@
 -- GENERATED FILE - DO NOT EDIT BY HAND.
--- Generator: tools/gen_npcdata.py  Generated: 2026-12-19
+-- Generator: tools/gen_npcdata.py  Generated: 2026-12-22
 -- Source: VMaNGOS world database db-1fb4909, patch 1.12
--- (https://github.com/vmangos/core, world database), licensed GPL-2.0.
--- This file is distributed under the GPL-2.0, see LICENSE.
+-- (https://github.com/vmangos/core, world database), licensed GPL-2.0 or later.
+-- This file is distributed under the GPL-3.0, see LICENSE.
 local ADDON, ns = ...
 -- Coordinates as in Data.lua: map, x = position_x, y = position_y, whole yards. A map other than
 -- 0 and 1 is a dungeon or raid in Entrances.

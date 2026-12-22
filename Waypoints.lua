@@ -13,7 +13,7 @@ local L = {
 	AT = "%s, %s",
 }
 
-local CONT = { [0] = 1415, [1] = 1414 }
+local CONT = { [0] = 1415, [1] = 1414, [2991] = 2521 }
 local ARRIVE, OPENED, LEAVE = 15, 30, 50
 local ICON = {
 	vendor = "Interface\\GossipFrame\\VendorGossipIcon",
@@ -30,7 +30,8 @@ local HIDE_MAX = 12
 
 local route, idx, routeMap, ticker
 local own, prev, setting
--- [itemID or group key] = { n = missing, mail = in your mailbox, bank = in your bank and the Account Bank }
+-- [itemID, group key or character:key] = { n = up to the rebuy, mail = in your mailbox, bank = in your bank and the
+-- Account Bank }; for another character's needs also char and id, the item ID or group name.
 local need = {}
 local marker, mapWait
 
@@ -40,7 +41,9 @@ local function Dist(x1, y1, x2, y2)
 end
 
 -- A stop's item ID, or a group's key (its name).
-local function ItemName(id)
+local function ItemName(key)
+	local t = need[key]
+	local id = t and t.id or key
 	if type(id) == "string" then return id end
 	return C_Item.GetItemNameByID(id) or L.ITEM:format(id)
 end
@@ -86,8 +89,8 @@ local function ToMap(m, x, y)
 end
 
 local function ReadPin()
-	local ok, point = pcall(C_Map.GetUserWaypoint)
-	if not ok or type(point) ~= "table" or (canaccesstable and not canaccesstable(point)) then return end
+	local point = C_Map.GetUserWaypoint()
+	if type(point) ~= "table" or (canaccesstable and not canaccesstable(point)) then return end
 	local map, pos = Plain(point.uiMapID), point.position
 	if not map or not pos then return end
 	local x, y = Plain(pos.x), Plain(pos.y)
@@ -95,15 +98,13 @@ local function ReadPin()
 end
 
 local function IsTracking()
-	local ok, on = pcall(C_SuperTrack.IsSuperTrackingUserWaypoint)
-	return ok and Plain(on) == true
+	return Plain(C_SuperTrack.IsSuperTrackingUserWaypoint()) == true
 end
 
 local function ShowsPin()
 	local kind = Enum.SuperTrackingType and Enum.SuperTrackingType.UserWaypoint
 	if not kind then return true end
-	local ok, top = pcall(C_SuperTrack.GetHighestPrioritySuperTrackingType)
-	top = ok and Plain(top) or nil
+	local top = Plain(C_SuperTrack.GetHighestPrioritySuperTrackingType())
 	return top == nil or top == kind
 end
 
@@ -111,19 +112,19 @@ local function SetPin(map, x, y)
 	local ok, point = pcall(UiMapPoint.CreateFromCoordinates, map, x, y)
 	if not ok or not point then return false end
 	setting = true
-	pcall(C_Map.SetUserWaypoint, point)
+	C_Map.SetUserWaypoint(point)
 	setting = false
 	return true
 end
 
 local function ClearPin()
 	setting = true
-	pcall(C_Map.ClearUserWaypoint)
+	C_Map.ClearUserWaypoint()
 	setting = false
 end
 
 local function SetTracked(on)
-	pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, on and true or false)
+	C_SuperTrack.SetSuperTrackedUserWaypoint(on and true or false)
 end
 
 local function MapOpen()
@@ -229,10 +230,12 @@ local function Left(kind, t)
 	return t.n > t.mail + t.bank
 end
 
+-- The last mailbox also takes what other characters still lack, to send it.
 local function StopItems(stop)
 	local out = {}
 	for _, id in ipairs(stop.items) do
-		if need[id] and Left(stop.kind, need[id]) then out[#out + 1] = id end
+		local t = need[id]
+		if t and (stop.send and t.char or Left(stop.kind, t)) then out[#out + 1] = id end
 	end
 	return out
 end
@@ -337,10 +340,17 @@ local function Need(n, ids)
 	return t
 end
 
+local function Errand(o)
+	return o.char .. ":" .. o.key
+end
+
 local function ReadMissing()
 	wipe(need)
-	for _, e in ipairs(ns.Profiles.Missing()) do need[e.id] = Need(e.missing, { e.id }) end
-	for _, g in ipairs(ns.Profiles.MissingGroups()) do need[g.key] = Need(g.missing, g.items) end
+	for _, e in ipairs(ns.Profiles.Missing()) do need[e.id] = Need(e.rebuy - e.have, { e.id }) end
+	for _, g in ipairs(ns.Profiles.MissingGroups()) do need[g.key] = Need(g.rebuy - g.have, g.items) end
+	for _, o in ipairs(ns.Others.Needs()) do
+		need[Errand(o)] = { n = o.buy + o.mail + o.bank, mail = o.mail, bank = o.bank, char = o.char, id = o.id or o.key }
+	end
 end
 
 local function Wanted(stop)
@@ -367,11 +377,16 @@ local function Nearest(points, m, x, y)
 	return best
 end
 
--- Nearest first from x, y; a mailbox after the auction houses, as what you buy there goes to your mailbox.
+-- Nearest first from x, y; a mailbox after the auction houses, as what you buy there goes to your mailbox, and the
+-- mailbox that sends to other characters last.
 local function Order(list, x, y)
-	local out, ah = {}, 0
-	for _, s in ipairs(list) do
-		if s.kind == "ah" then ah = ah + 1 end
+	local out, ah, send = {}, 0, nil
+	for i = #list, 1, -1 do
+		if list[i].send then
+			send = table.remove(list, i)
+		elseif list[i].kind == "ah" then
+			ah = ah + 1
+		end
 	end
 	while #list > 0 do
 		local bi, bd
@@ -384,6 +399,7 @@ local function Order(list, x, y)
 		out[#out + 1] = s
 		x, y = s.x, s.y
 	end
+	out[#out + 1] = send
 	return out
 end
 
@@ -493,12 +509,14 @@ local function Bought()
 	Check()
 end
 
--- One stop per shown source; what is in your mailbox, bank or the Account Bank at the nearest mailbox or banker.
+-- One stop per shown source; what is in your mailbox, bank or the Account Bank at the nearest mailbox or banker. What
+-- other characters lack is sent from that mailbox at the end.
 function Waypoints.Start(missing, area)
 	local m, px, py = ns.Loc.Player()
 	if not m then return ns.Print(L.NO_POS) end
 	area = area or ns.Sources.Here()
-	local stops, list, other = {}, {}, {}
+	ReadMissing()
+	local S, stops, list, other = ns.Sources, {}, {}, {}
 	local function Add(b, id)
 		if b.map ~= m then
 			other[#other + 1] = ItemName(id)
@@ -511,7 +529,8 @@ function Waypoints.Start(missing, area)
 			stops[key] = s
 			if s then list[#list + 1] = s end
 		end
-		if s then s.items[#s.items + 1] = id end
+		if s and not Has(s.items, id) then s.items[#s.items + 1] = id end
+		return s
 	end
 	local mailbox = Nearest(ns.Sources.MailPoints(), m, px, py)
 	local banker = Nearest(ns.Sources.BankPoints(), m, px, py)
@@ -525,10 +544,20 @@ function Waypoints.Start(missing, area)
 		if b and STOPS[b.kind] and b.x then Add(b, id) end
 	end
 	for _, e in ipairs(missing or ns.Profiles.Missing()) do
-		if FromStock(e.id, Need(e.missing, { e.id })) then Buy(e.id, ns.Sources.Best(e.id, m, px, py, area)) end
+		if FromStock(e.id, Need(e.rebuy - e.have, { e.id })) then Buy(e.id, S.Best(e.id, m, px, py, area)) end
 	end
 	for _, g in ipairs(ns.Profiles.MissingGroups()) do
-		if FromStock(g.key, Need(g.missing, g.items)) then Buy(g.key, ns.Sources.GroupBest(g.items, m, px, py, area)) end
+		if FromStock(g.key, Need(g.rebuy - g.have, g.items)) then Buy(g.key, S.GroupBest(g.items, m, px, py, area)) end
+	end
+	local function Source(o)
+		if o.items then return S.GroupBest(o.items, m, px, py, area) end
+		return S.Best(o.id, m, px, py, area)
+	end
+	for _, o in ipairs(ns.Others.Needs()) do
+		local key = Errand(o)
+		if FromStock(key, need[key]) then Buy(key, Source(o)) end
+		local s = mailbox and Add(mailbox, key)
+		if s then s.send = true end
 	end
 	if #other > 0 then ns.Print(L.OTHER:format(table.concat(other, ", "))) end
 	if #list == 0 then
@@ -537,7 +566,6 @@ function Waypoints.Start(missing, area)
 		return
 	end
 	route, idx, routeMap = Order(list, px, py), 1, m
-	ReadMissing()
 	if not ticker then ticker = C_Timer.NewTicker(0.25, Tick) end
 	Queue()
 	ns.Fire("YANP_ROUTE_CHANGED")

@@ -14,8 +14,6 @@ local T = {
 	},
 }
 
-ns.VERSION = C_AddOns.GetAddOnMetadata(ADDON, "Version") or "?"
-
 local function IsSecret(v)
 	return issecretvalue ~= nil and issecretvalue(v) == true
 end
@@ -44,7 +42,7 @@ function ns.On(event, fn)
 	if not list then
 		list = {}
 		handlers[event] = list
-		if event:sub(1, 5) ~= "YANP_" then pcall(frame.RegisterEvent, frame, event) end
+		if event:sub(1, 5) ~= "YANP_" then frame:RegisterEvent(event) end
 	end
 	list[#list + 1] = fn
 end
@@ -73,6 +71,7 @@ local DEFAULTS = {
 		minimap = { show = true, angle = 225 },
 		popup = { p = "TOP", rp = "TOP", x = 0, y = -160, scale = 1 },
 		editor = {},
+		lists = { vendor = {}, ah = {} },
 	},
 }
 ns.DEFAULTS = DEFAULTS
@@ -121,9 +120,9 @@ local function InitDB()
 	ns.db = db
 end
 
-local function CharKey()
-	local name, second = UnitName("player")
-	if IsSecret(name) or type(name) ~= "string" or name == "" then return "Unknown" end
+function ns.FullName(unit)
+	local name, second = UnitName(unit)
+	if IsSecret(name) or type(name) ~= "string" or name == "" then return nil end
 	if not IsSecret(second) and type(second) == "string" and second ~= "" and not second:find("%d") then
 		return name .. " " .. second
 	end
@@ -131,7 +130,7 @@ local function CharKey()
 end
 
 local function SetupChar()
-	ns.charKey = CharKey()
+	ns.charKey = ns.FullName("player") or "Unknown"
 	local c = ns.db.chars[ns.charKey]
 	if type(c) ~= "table" then
 		c = {}
@@ -182,12 +181,6 @@ ns.On("PLAYER_LOGIN", Start)
 function ns.SpecGroup()
 	local g = C_SpecializationInfo.GetActiveSpecGroup()
 	return g == 2 and 2 or 1
-end
-
-function ns.NumSpecGroups()
-	local n = GetNumSpecGroups and GetNumSpecGroups()
-	if IsSecret(n) or type(n) ~= "number" then return 1 end
-	return n >= 2 and 2 or 1
 end
 
 function ns.SpecName(group)

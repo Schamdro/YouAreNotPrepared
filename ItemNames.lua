@@ -1,8 +1,8 @@
 -- GENERATED FILE - DO NOT EDIT BY HAND.
--- Generator: tools/gen_names.py  Generated: 2026-12-20
+-- Generator: tools/gen_names.py  Generated: 2026-12-22
 -- Source: VMaNGOS world database db-1fb4909, patch 1.12
--- (https://github.com/vmangos/core, world database), licensed GPL-2.0.
--- This file is distributed under the GPL-2.0, see LICENSE.
+-- (https://github.com/vmangos/core, world database), licensed GPL-2.0 or later.
+-- This file is distributed under the GPL-3.0, see LICENSE.
 local ADDON, ns = ...
 -- ItemNames = "\n<name>\t<itemID>..." sorted by name: consumables, reagents, projectiles, trade goods,
 -- misc items, tools, fishing poles and stacking quest items with an on-use aura.
@@ -2481,4 +2481,19 @@ ns.ItemAuras = {
 [30088]={23194},
 [30089]={23195},
 [30090]={23196},
+}
+-- WornAuras[auraSpellID] = { "item name", ... } weapons and armor that give that buff while worn.
+ns.WornAuras = {
+[7363]={"Dim Torch"},
+[17619]={"Alchemists' Stone"},
+[17623]={"Spectral Essence"},
+[17670]={"Argent Dawn Commission"},
+[19307]={"Crystal of Zin-Malor"},
+[23101]={"The Eye of Divinity"},
+[23409]={"Evonice's Landin' Pilla"},
+[28142]={"Atiesh, Greatstaff of the Guardian"},
+[28143]={"Atiesh, Greatstaff of the Guardian"},
+[28144]={"Atiesh, Greatstaff of the Guardian"},
+[28145]={"Atiesh, Greatstaff of the Guardian"},
+[28282]={"Corrupted Ashbringer"},
 }

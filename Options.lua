@@ -9,13 +9,15 @@ local T = {
 	CITY_LEAVE = "Leaving a capital city",
 	MAIL_ALT_CITY = "Near a mailbox while another character is in a capital city",
 	MAIL_ALT_SOURCE = "Near a mailbox while another character is near a source and a mailbox",
-	MAIL_ALT_TT = "Only while Other characters under Items is on.",
-	NEAR_SOURCE = "Near a vendor or auction house that sells missing items",
+	CITY_LEAVE_TT = "Only while something missing can still be bought there or waits in your mailbox or bank.",
+	MAIL_ALT_TT = "Not in capital cities, and only while Other characters under Items is on.",
+	NEAR_SOURCE = "Near a vendor, auction house or NPC that has missing items",
+	NEAR_SOURCE_TT = "In a capital city only when the popup has not opened since you entered it.",
 	FLIGHT = "Talking to a flight master near a vendor or auction house that sells missing items",
 	FLIGHT_TT = "In a capital city the whole city counts, as well as the flight master range.",
 	LEAVE = "Moving away from a vendor that sells missing items",
-	TELEPORT = "About to teleport away from a vendor that sells missing items",
-	TELEPORT_TT = "Within the leaving distance of the vendor. Casting a teleport, portal or hearthstone, using a teleport item, getting a summon, or pointing at a portal or teleport device. Walk-in portals and teleports from NPCs give no warning.",
+	TELEPORT = "About to teleport away from where missing items are sold",
+	TELEPORT_TT = "Within the leaving distance of a vendor, or anywhere in a capital city that sells them. Casting a teleport, portal or hearthstone, using a teleport item, getting a summon, or pointing at a portal or teleport device. Walk-in portals and teleports from NPCs give no warning.",
 	CLASS_BUFF = "Near a group member who can give you a missing class buff",
 	RANGE = "Nearby range",
 	RANGE_TT = "How close a vendor, auction house, mailbox or group member must be to count as nearby.",
@@ -40,7 +42,7 @@ local T = {
 	ADD_UP = "Add up",
 	HIGHEST = "Take the highest",
 	OTHER_CHARS = "Other characters",
-	OTHER_CHARS_TT = "Shows what your other characters of this faction have and tells you to log onto them to get it. The two mailbox triggers about another character also need it.",
+	OTHER_CHARS_TT = "Shows what your other characters of this faction have and tells you to log onto them to get it. A character you were told to log onto then shows what to get for the other one. The two mailbox triggers about another character also need it.",
 	SEC_BUFFS = "Buffs",
 	CLASS_CAPITAL = "Show class buffs in capital cities",
 	CLASS_CAPITAL_TT = "Missing class buffs also show while you are in a capital city.",
@@ -110,10 +112,6 @@ local function Register()
 	local o, d = ns.db.options, ns.DEFAULTS.options
 	local category, layout = Settings.RegisterVerticalLayoutCategory(T.TITLE)
 
-	local function Layout()
-		return layout or SettingsPanel:GetLayout(category)
-	end
-
 	local function Add(tbl, key, path, varType, label, default)
 		local variable = "YANP_" .. path:gsub("%.", "_"):upper()
 		local setting = Settings.RegisterAddOnSetting(category, variable, key, tbl, varType, label, default)
@@ -133,11 +131,11 @@ local function Register()
 	end
 
 	local function Header(text)
-		Layout():AddInitializer(CreateSettingsListSectionHeaderInitializer(text))
+		layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(text))
 	end
 
 	local function ButtonRow(label, text, onClick)
-		Layout():AddInitializer(CreateSettingsButtonInitializer(label, text, onClick, nil, false))
+		layout:AddInitializer(CreateSettingsButtonInitializer(label, text, onClick, nil, false))
 	end
 
 	local function Slider(setting, lo, hi, step, fmt, tooltip)
@@ -163,12 +161,12 @@ local function Register()
 	local tr, dt = o.triggers, d.triggers
 	TryControl(Header, T.SEC_TRIGGERS)
 	TryControl(Checkbox, tr, "cityEnter", "triggers.cityEnter", T.CITY_ENTER, dt.cityEnter)
-	TryControl(Checkbox, tr, "cityLeave", "triggers.cityLeave", T.CITY_LEAVE, dt.cityLeave)
+	TryControl(Checkbox, tr, "cityLeave", "triggers.cityLeave", T.CITY_LEAVE, dt.cityLeave, T.CITY_LEAVE_TT)
 	TryControl(OtherChars, "mailAltCity", T.MAIL_ALT_CITY)
 	TryControl(OtherChars, "mailAltSource", T.MAIL_ALT_SOURCE)
-	TryControl(Checkbox, tr, "nearSource", "triggers.nearSource", T.NEAR_SOURCE, dt.nearSource)
+	TryControl(Checkbox, tr, "nearSource", "triggers.nearSource", T.NEAR_SOURCE, dt.nearSource, T.NEAR_SOURCE_TT)
 	TryControl(Checkbox, tr, "flightMaster", "triggers.flightMaster", T.FLIGHT, dt.flightMaster, T.FLIGHT_TT)
-	TryControl(Checkbox, tr, "leaveVendor", "triggers.leaveVendor", T.LEAVE, dt.leaveVendor)
+	TryControl(Checkbox, tr, "leaveVendor", "triggers.leaveVendor", T.LEAVE, dt.leaveVendor, T.NEAR_SOURCE_TT)
 	TryControl(Checkbox, tr, "teleport", "triggers.teleport", T.TELEPORT, dt.teleport, T.TELEPORT_TT)
 	TryControl(Checkbox, tr, "classBuff", "triggers.classBuff", T.CLASS_BUFF, dt.classBuff)
 	TryControl(function()

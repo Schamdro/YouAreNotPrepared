@@ -2,14 +2,6 @@ local ADDON, ns = ...
 local S = {}
 ns.Schedule = S
 
-local T = {
-	DAYS = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" },
-	EVERY_DAY = "Every day",
-	NEVER = "Never",
-}
-
-local WEEK = { 2, 3, 4, 5, 6, 7, 1 }
-
 local function Day(d, offset)
 	return date("*t", time({ year = d.year, month = d.month, day = d.day + offset, hour = 12 }))
 end
@@ -77,34 +69,6 @@ function S.UsedThisWeek(t)
 		if Used(s) then return true end
 	end
 	return false
-end
-
-local function Clock(m)
-	return ("%02d:%02d"):format(math.floor(m / 60), m % 60)
-end
-
-local function SpanText(s)
-	local when
-	if s.kind == "once" then
-		local x = s.date
-		if not x then return T.NEVER end
-		when = ("%d-%02d-%02d"):format(x.y, x.m, x.d)
-	else
-		local names = {}
-		for _, w in ipairs(WEEK) do
-			if s.days[w] then names[#names + 1] = T.DAYS[w] end
-		end
-		if #names == 0 then return T.NEVER end
-		when = #names == 7 and T.EVERY_DAY or table.concat(names, ", ")
-	end
-	return when .. " " .. Clock(s.from) .. "-" .. Clock(s.to)
-end
-
-function S.Text(t)
-	if not t or not t.on then return "" end
-	local out = {}
-	for i, s in ipairs(t.spans) do out[i] = SpanText(s) end
-	return table.concat(out, "; ")
 end
 
 local seen, timer = {}, nil

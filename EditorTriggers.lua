@@ -6,6 +6,7 @@ local T = {
 	MODES = { all = "All", any = "Any", none = "None" },
 	ADD = "Add a tab",
 	DELETE = "Delete tab",
+	DELETE_ASK = "Do you want to delete the tab %s?",
 	ZONE = "Zone",
 	ZONES = "Zones",
 	INSTANCES = "Instances",
@@ -17,6 +18,8 @@ local T = {
 	DESELECT_ALL = "Deselect all",
 	NO_TIME = "Set a timeframe for this mode first.",
 	NO_NONE = "Not available with None.",
+	LIMIT_ALL = "The mode counts only while this is true.",
+	LIMIT_ANY = "The mode counts only while one of the ticked options is true.",
 	LABELS = {
 		area = "In area",
 		leave = "Leaving area",
@@ -44,6 +47,7 @@ local AREAS = { "area", "leave", "member" }
 local STATES = { "group", "raidGroup", "raid" }
 local EVENTS = { "ready", "start" }
 local NOT_NONE = { leave = true, ready = true, start = true }
+local LIMITS = { area = true, member = true, group = true, raidGroup = true, raid = true }
 local COL = 162
 local SCROLL = 400
 
@@ -93,14 +97,28 @@ local function Find(list, zone)
 	end
 end
 
+-- An unticked area option keeps its areas in kept, for when it is ticked again.
+local function Keep(t, key)
+	if not t[key] then return end
+	t.kept = t.kept or {}
+	t.kept[key], t[key] = t[key], nil
+end
+
 local function OnCheck(cb)
 	local key, on = cb.key, cb:GetChecked()
 	Change(function(t)
 		if not on then
+			if cb.area then Keep(t, key) end
 			t[key] = nil
 		elseif cb.area then
-			local zone = ns.Area.Player()
-			t[key] = zone and { { zone = zone, off = {} } } or nil
+			local kept = t.kept and t.kept[key]
+			if kept then
+				t[key], t.kept[key] = kept, nil
+				if not next(t.kept) then t.kept = nil end
+			else
+				local zone = ns.Area.Player()
+				t[key] = zone and { { zone = zone, off = {} } } or nil
+			end
 		else
 			t[key] = true
 		end
@@ -111,7 +129,13 @@ local function OnEnter(cb)
 	GameTooltip:SetOwner(cb, "ANCHOR_RIGHT")
 	GameTooltip:AddLine(T.LABELS[cb.key], 1, 0.82, 0)
 	GameTooltip:AddLine(T.TIPS[cb.key], 1, 1, 1, true)
-	if NOT_NONE[cb.key] and Tab().mode == "none" then
+	local t = Tab()
+	if LIMITS[cb.key] and t.mode == "all" then
+		GameTooltip:AddLine(T.LIMIT_ALL, 1, 1, 1, true)
+	elseif LIMITS[cb.key] and t.mode == "any" and not (t.leave or t.ready or t.start) then
+		GameTooltip:AddLine(T.LIMIT_ANY, 1, 1, 1, true)
+	end
+	if NOT_NONE[cb.key] and t.mode == "none" then
 		GameTooltip:AddLine(T.NO_NONE, 1, 0.45, 0.4, true)
 	elseif cb.key == "start" and not Timed() then
 		GameTooltip:AddLine(T.NO_TIME, 1, 0.45, 0.4, true)
@@ -243,6 +267,7 @@ local function SetMode(v)
 	Change(function(t)
 		t.mode = v
 		if v == "none" then
+			Keep(t, "leave")
 			for key in pairs(NOT_NONE) do t[key] = nil end
 		end
 	end)
@@ -252,7 +277,7 @@ local function Build(panel)
 	local box = CreateFrame("Frame", nil, panel, "InsetFrameTemplate")
 	box:SetPoint("TOPLEFT", 0, -30)
 	box:SetPoint("BOTTOMRIGHT")
-	row = ns.Editor.SubTabs(box, T.ADD, T.DELETE, AddTab, RemoveTab)
+	row = ns.Editor.SubTabs(box, T.ADD, T.DELETE, T.DELETE_ASK, AddTab, RemoveTab)
 	ui = CreateFrame("Frame", nil, box)
 	ui:SetPoint("TOPLEFT", 6, -6)
 	ui:SetPoint("BOTTOMRIGHT", -6, 6)

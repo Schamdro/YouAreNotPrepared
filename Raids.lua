@@ -63,10 +63,7 @@ local function Warned()
 end
 
 local function MaxLevel()
-	local level = UnitLevel("player")
-	local ok, max = pcall(GetMaxPlayerLevel)
-	if not ok or ns.IsSecret(max) or type(max) ~= "number" or max < 1 then max = 60 end
-	return not ns.IsSecret(level) and type(level) == "number" and level >= max
+	return UnitLevel("player") >= GetMaxPlayerLevel()
 end
 
 local function Until(kind)
@@ -89,6 +86,23 @@ local function Place()
 		local rp = POINTS[o.rp] and o.rp or p
 		frame:SetPoint(p, UIParent, rp, tonumber(o.x) or 0, tonumber(o.y) or -160)
 	end
+end
+
+-- The first profile this character uses, on its first mode with raids ticked, else its first mode.
+local function OpenProfile()
+	local P = ns.Profiles
+	local used = P.Assigned(ns.charKey)
+	for _, e in ipairs(P.List()) do
+		if used[e.id] then
+			local modes, mid = P.Modes(e.id)
+			for _, m in ipairs(modes) do
+				if not mid and next(P.GetList(e.id, m.id).raids) then mid = m.id end
+			end
+			ns.Editor.Show(e.id, mid or modes[1] and modes[1].id, "schedule")
+			return
+		end
+	end
+	ns.Editor.Open()
 end
 
 local Refresh
@@ -182,7 +196,7 @@ local function Build()
 	open:SetSize(110, 22)
 	open:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -10, 10)
 	open:SetText(L.OPEN)
-	open:SetScript("OnClick", function() ns.Editor.Open() end)
+	open:SetScript("OnClick", OpenProfile)
 
 	local never = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
 	never:SetSize(24, 24)

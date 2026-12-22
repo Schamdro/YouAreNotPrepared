@@ -8,7 +8,7 @@ local GOOD = 0.25
 -- Naxxramas.
 local CLOSED = { [409] = true, [469] = true, [309] = true, [509] = true, [531] = true, [533] = true }
 
-local cache, entrances = {}, {}
+local cache, npcs, entrances = {}, {}, {}
 
 local function Text(v)
 	if not ns.IsSecret(v) and type(v) == "string" and v ~= "" then return v end
@@ -142,17 +142,32 @@ local function Open(e)
 	return false
 end
 
+local function Opened(list)
+	local out = {}
+	for _, e in ipairs(list) do
+		if Open(e) then out[#out + 1] = e end
+	end
+	return out
+end
+
 function D.For(itemID)
 	local list = cache[itemID]
 	if not list then
 		list = Build(itemID)
 		cache[itemID] = list
 	end
-	local out = {}
-	for _, e in ipairs(list) do
-		if Open(e) then out[#out + 1] = e end
+	return Opened(list)
+end
+
+-- Only the NPCs that hand out the item, without GrindValue's mobs.
+function D.Npcs(itemID)
+	local list = npcs[itemID]
+	if not list then
+		list = {}
+		NpcSources(itemID, list)
+		npcs[itemID] = list
 	end
-	return out
+	return Opened(list)
 end
 
 -- Of the sources with a good chance, the spawn on this map with the shortest way per drop; rare mobs

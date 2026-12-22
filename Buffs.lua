@@ -130,19 +130,20 @@ function B.Key(id)
 	return owner[id] or id
 end
 
--- The consumable that gives a buff which is not a listed one; when several do, the first and how many more.
+-- The consumable or worn item that gives a buff which is not a listed one; when several do, the first and how many more.
 local itemOf
 function B.Item(id)
 	if not itemOf then
 		local names = {}
 		for name, item in ns.ItemNames:gmatch("\n([^\t]*)\t(%d+)") do names[tonumber(item)] = name end
 		itemOf = {}
-		for aura, items in pairs(ns.ItemAuras) do
-			if not D.buffs[owner[aura] or aura] then
-				local name = names[items[1]]
-				itemOf[aura] = #items > 1 and L.MORE:format(name, #items - 1) or name
+		local function Add(aura, name, n)
+			if not D.buffs[owner[aura] or aura] and not itemOf[aura] then
+				itemOf[aura] = n > 1 and L.MORE:format(name, n - 1) or name
 			end
 		end
+		for aura, items in pairs(ns.ItemAuras) do Add(aura, names[items[1]], #items) end
+		for aura, list in pairs(ns.WornAuras) do Add(aura, list[1], #list) end
 	end
 	return itemOf[id]
 end
@@ -163,7 +164,7 @@ end
 
 local function ReadRoster()
 	local old = {}
-	for _, m in ipairs(roster) do old[m.name] = m.near end
+	for _, m in ipairs(roster) do old[m.full] = m.near end
 	roster, rosterDirty = {}, false
 	local raid = IsInRaid()
 	if IsSecret(raid) then return end
@@ -173,10 +174,10 @@ local function ReadRoster()
 	for i = 1, n do
 		if i ~= me then
 			local unit = (raid and "raid" or "party") .. i
-			local name, class = Str(UnitName(unit)), Str(UnitClassBase(unit))
+			local name, full, class = Str(UnitName(unit)), ns.FullName(unit), Str(UnitClassBase(unit))
 			local sub = raid and Num((select(3, GetRaidRosterInfo(i))))
 			if name and class and name ~= UNKNOWNOBJECT then
-				roster[#roster + 1] = { unit = unit, name = name, class = class, near = old[name],
+				roster[#roster + 1] = { unit = unit, name = name, full = full, class = class, near = old[full],
 					party = not raid or (sub ~= nil and sub == mine) }
 			else
 				rosterDirty = true
@@ -365,7 +366,7 @@ function Update()
 end
 
 function Tick()
-	if ns.InCombat() then return end
+	if ns.InCombat() or not ns.Triggers.Ready() then return end
 	ns.Triggers.UpdateGate()
 	local wants = Wants()
 	if #wants == 0 or not InGroup() then return Update() end
@@ -381,15 +382,15 @@ function Tick()
 	for _, w in ipairs(wants) do
 		for _, m in ipairs(roster) do
 			if m.near and m.class == w.class and (m.party or not w.party) then
-				local id = w.id .. ":" .. m.name
-				now[id] = true
-				if not prev[id] and (not held or held[w.id]) then
+				now[w.id] = true
+				if not prev[w.id] and (not held or held[w.id]) then
 					if not who then
 						who, what = m.name, w.label
 					elseif m.name == who then
 						more = more + 1
 					end
 				end
+				break
 			end
 		end
 	end

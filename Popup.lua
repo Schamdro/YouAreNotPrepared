@@ -5,21 +5,27 @@ local ACCOUNT = ACCOUNT_BANK_PANEL_TITLE or "Account bank"
 local L = {
 	TITLE = "You are not prepared!",
 	NOTHING = "Nothing is missing.",
+	NO_PROFILE = "No active profile.",
 	ALT_CITY = "Log onto %s in %s to buy what is missing and mail it to you.",
 	ALT_MAIL = "Log onto %s to buy what is missing and mail it to you.",
 	LOG_ON = "Log onto %s to get %s.",
 	AND = " and ",
 	MISSING = "Missing items (%d)",
+	CHAR = "Missing on %s (%d)",
+	MAIL_TO = "Mail %s to %s.",
+	BUY_FOR = "Buy what is missing and mail it to %s.",
+	AMOUNT = "%d %s",
 	BUFFS = "Missing buffs (%d)",
 	NO_SOURCE = "No known source",
 	NOT_NEAR = "No nearby source (%d)",
 	KIND = { vendor = "Vendor", ah = "Auction", mail = "Mailbox", bank = "Bank", account = ACCOUNT, self = "Yourself",
-		capital = "Any capital city" },
+		capital = "Any capital city", bags = "Your bags" },
 	TIP = { vendor = "Vendor: %s", ah = "Auction house: %s", mail = "Mailbox: %s", npc = "From %s", drop = "Drops from %s",
 		class = "Made by %s" },
 	CHEAPER = { vendor = "Cheaper at a vendor: %s", ah = "Cheaper at the auction house: %s" },
 	ALWAYS = { vendor = "Always buy from vendor", ah = "Always buy auction" },
 	STOCK = { "In your mailbox: %d", "In your bank: %d", "In the " .. ACCOUNT .. ": %d", "On other characters: %d" },
+	BAGS = "In your bags: %d",
 	PLACES = { "bags %d", "bank %d", "mail %d" },
 	REBUY = "Rebuy: %d",
 	QUEST = "Quest: %s",
@@ -48,18 +54,19 @@ local POINTS = { TOP = true, BOTTOM = true, LEFT = true, RIGHT = true, CENTER = 
 	TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true }
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local PLUS, MINUS = "Interface\\Buttons\\UI-PlusButton-Up", "Interface\\Buttons\\UI-MinusButton-Up"
-local MARKS = {
-	"|TInterface\\Minimap\\Tracking\\Mailbox:12:12|t%d",
-	"|TInterface\\Minimap\\Tracking\\Banker:12:12|t%d",
-	"|TInterface\\Icons\\UI_Warbands:12:12:0:0:64:64:5:59:5:59|t%d",
-	"|A:socialqueuing-icon-group:12:12|a%d",
-}
+local MAIL_MARK = "|TInterface\\Minimap\\Tracking\\Mailbox:12:12|t%d"
+local BANK_MARK = "|TInterface\\Minimap\\Tracking\\Banker:12:12|t%d"
+local MARKS = { MAIL_MARK, BANK_MARK, "|TInterface\\Icons\\UI_Warbands:12:12:0:0:64:64:5:59:5:59|t%d",
+	"|A:socialqueuing-icon-group:12:12|a%d" }
+local SPARE_MARKS = { "|TInterface\\Icons\\INV_Misc_Bag_08:12:12:0:0:64:64:5:59:5:59|t%d", MAIL_MARK, BANK_MARK }
 local PLACES = { "mail", "bank", "account" }
+local SPARE = { "bags", "mail", "bank" }
+local STOCK = { mail = true, bank = true, account = true, alt = true }
 local WHITE, GREY, ORANGE = { r = 1, g = 1, b = 1 }, { r = 0.5, g = 0.5, b = 0.5 }, { r = 1, g = 0.5, b = 0.25 }
 local GOLD = { r = 1, g = 0.82, b = 0 }
 
-local frame, test, reason, info, lastVoice, pending
-local open, openRows, openGroups = {}, {}, {}
+local frame, test, reason, info, openedIn, lastVoice, pending, spot, ticker, moving
+local closed, openRows, openGroups = {}, {}, {}
 
 local function Opt() return ns.db.options end
 
@@ -68,8 +75,7 @@ local function Voice()
 	local now = GetTime()
 	if lastVoice and now - lastVoice < VOICE_SECONDS then return end
 	for _, file in ipairs(VOICE) do
-		local ok, played = pcall(PlaySoundFile, file, "Master")
-		if ok and played then
+		if PlaySoundFile(file, "Master") then
 			lastVoice = now
 			return
 		end
@@ -97,10 +103,14 @@ local function Movable()
 end
 
 local function OnDragStart(self)
-	if Movable() then self:StartMoving() end
+	if Movable() then
+		moving = true
+		self:StartMoving()
+	end
 end
 
 local function OnDragStop(self)
+	moving = nil
 	self:StopMovingOrSizing()
 	self:SetUserPlaced(false)
 	local p, _, rp, x, y = self:GetPoint(1)
@@ -111,8 +121,13 @@ local function OnDragStop(self)
 	Place()
 end
 
+-- The place and items a trigger gave count while you are still where the popup opened.
+local function Fresh()
+	return info ~= nil and ns.Sources.Here() == openedIn
+end
+
 local function Area()
-	return info and info.area or ns.Sources.Here()
+	return Fresh() and info.area or ns.Sources.Here()
 end
 
 local function Color(fs, c)
@@ -173,15 +188,34 @@ local function SetItem(id)
 	if GameTooltip:NumLines() == 0 then GameTooltip:SetText(L.ITEM:format(id)) end
 end
 
+-- How many of id another character holds in one of its places.
+local function Held(char, place, id)
+	local c = ns.db.chars[char]
+	local t = c and type(c.stock) == "table" and c.stock[place]
+	return type(t) == "table" and t[id] or 0
+end
+
+local function Bags(e, id)
+	if e.char then return Held(e.char, "bags", id) end
+	return C_Item.GetItemCount(id) or 0
+end
+
 local function GroupTip(e)
 	GameTooltip:SetText(e.name)
 	for _, id in ipairs(e.items) do
-		GameTooltip:AddDoubleLine(ItemData(id) or L.ITEM:format(id), tostring(C_Item.GetItemCount(id) or 0), 1, 1, 1, 1, 1, 1)
+		GameTooltip:AddDoubleLine(ItemData(id) or L.ITEM:format(id), tostring(Bags(e, id)), 1, 1, 1, 1, 1, 1)
 	end
 end
 
 local function Details(e)
 	GameTooltip:AddLine(" ")
+	if e.char then
+		local bags, bank, mail = 0, 0, 0
+		for _, id in ipairs(e.items) do
+			bags, bank, mail = bags + Held(e.char, "bags", id), bank + Held(e.char, "bank", id), mail + Held(e.char, "mail", id)
+		end
+		GameTooltip:AddDoubleLine(e.char, Counts(L.PLACES, ", ", bags, bank, mail), 1, 1, 1, 1, 1, 1)
+	end
 	if e.rebuy > e.need then GameTooltip:AddLine(L.REBUY:format(e.rebuy), 1, 1, 1) end
 	local s = e.src
 	if not s then
@@ -196,6 +230,7 @@ local function Details(e)
 			GameTooltip:AddLine(Where(o), 1, 1, 1)
 		end
 	end
+	if e.char and e.bags > 0 then GameTooltip:AddLine(L.BAGS:format(e.bags), 1, 1, 1) end
 	for i, n in ipairs({ e.mail, e.bank, e.account }) do
 		if n > 0 then GameTooltip:AddLine(L.STOCK[i]:format(n), 1, 1, 1) end
 	end
@@ -205,9 +240,9 @@ local function Details(e)
 	if s and s.pref then GameTooltip:AddLine(L.ALWAYS[s.pref], 0.1, 1, 0.1) end
 end
 
--- Group rows open and close, sample rows do nothing.
+-- Group rows open and close, sample rows and rows of other characters do nothing.
 local function ClickTip(e)
-	if e.group or e.sample then return end
+	if e.group or e.sample or e.char then return end
 	if e.member then GameTooltip:AddLine(" ") end
 	GameTooltip:AddLine(L.CLICK, 0.5, 0.5, 0.5)
 	local s = e.src
@@ -264,12 +299,16 @@ local function ShowInEditor(e)
 	end
 end
 
+local function GroupKey(e)
+	return e.char and e.char .. ":" .. e.name or e.name
+end
+
 local function RowClick(row, button)
 	local e = row.entry
 	if not e or e.sub or e.sample then return end
 	if button == "RightButton" then
 		local s = e.src
-		if s and (s.orange or s.pref) then
+		if not (e.group or e.char) and s and (s.orange or s.pref) then
 			openRows[e.id] = not openRows[e.id]
 			Popup.Refresh()
 		end
@@ -277,14 +316,14 @@ local function RowClick(row, button)
 	end
 	if e.opt then return OptClick(e) end
 	if e.group then
-		openGroups[e.name] = not openGroups[e.name]
+		openGroups[GroupKey(e)] = not openGroups[GroupKey(e)]
 		return Popup.Refresh()
 	end
 	if not e.buff then
 		local _, link = ItemData(e.id)
 		if link and HandleModifiedItemClick(link) then return end
 	end
-	if IsModifiedClick() then return end
+	if IsModifiedClick() or e.char then return end
 	ShowInEditor(e)
 end
 
@@ -308,14 +347,20 @@ local function InitItem(row, e)
 	Color(row.name, e.grey and GREY or c or WHITE)
 	Color(row.count, e.grey and GREY or WHITE)
 	if e.member then
-		row.count:SetText(tostring(C_Item.GetItemCount(e.id) or 0))
+		row.count:SetText(tostring(Bags(e, e.id)))
 		row.stock:SetText("")
 		row.src:SetText("")
 		return
 	end
-	if e.group then row.expand:SetTexture(openGroups[e.name] and MINUS or PLUS) end
+	if e.group then row.expand:SetTexture(openGroups[GroupKey(e)] and MINUS or PLUS) end
 	row.count:SetText(("%d/%d"):format(e.have or 0, e.need or 0))
-	row.stock:SetText(e.sample and "" or Counts(MARKS, " ", e.mail, e.bank, e.account, e.alt))
+	if e.sample then
+		row.stock:SetText("")
+	elseif e.char then
+		row.stock:SetText(Counts(SPARE_MARKS, " ", e.bags, e.mail, e.bank))
+	else
+		row.stock:SetText(Counts(MARKS, " ", e.mail, e.bank, e.account, e.alt))
+	end
 	local text, color = SourceText(e)
 	row.src:SetText(text)
 	Color(row.src, e.grey and GREY or color)
@@ -326,7 +371,6 @@ local function InitBuff(row, e)
 	row.icon:SetDesaturated(false)
 	row.name:SetText(e.name)
 	row.count:SetText((e.min or 0) > 0 and L.MINUTES:format(e.left and math.floor(e.left / 60) or 0, e.min) or "")
-	row.stock:SetText("")
 	local text, color = SourceText(e)
 	row.src:SetText(text)
 	Color(row.name, WHITE)
@@ -366,12 +410,12 @@ local function InitRow(row, e)
 	row.icon:SetShown(full)
 	row.icon:SetPoint("LEFT", row, "LEFT", e.member and 22 or 2, 0)
 	row.count:SetShown(full)
-	row.stock:SetShown(full)
+	row.stock:SetShown(full and not e.buff)
 	row.src:SetShown(not e.sub)
 	row.check:SetShown(e.opt ~= nil)
 	row.expand:SetShown(e.group == true)
 	row.name:SetPoint("LEFT", row, "LEFT", left, 0)
-	row.name:SetWidth(full and NAME_W + 22 - left or e.opt and NAME_W + COUNT_W or W - 80)
+	row.name:SetWidth(e.buff and NAME_W + STOCK_W + 4 or full and NAME_W + 22 - left or e.opt and NAME_W + COUNT_W or W - 80)
 	if e.sub then
 		row.name:SetText(e.text)
 		Color(row.name, GOLD)
@@ -412,14 +456,31 @@ local function EndTest()
 	if frame and frame:IsShown() then Popup.Refresh() end
 end
 
+-- Rows split by distance follow the player.
+local function Moved()
+	local m, x, y = ns.Loc.Player()
+	if spot and m and (m ~= spot.m or (x - spot.x) ^ 2 + (y - spot.y) ^ 2 > 25) then Popup.Refresh() end
+end
+
+local function OnShow()
+	ticker = ticker or C_Timer.NewTicker(1, Moved)
+end
+
+local function OnHide(self)
+	if moving then OnDragStop(self) end
+	if ticker then ticker:Cancel() end
+	ticker = nil
+	EndTest()
+end
+
 local function OnLockClick()
 	Opt().locked = true
 	ns.Fire("YANP_OPTIONS_CHANGED", "locked")
 	EndTest()
 end
 
-local function NewSection(f)
-	local sec = {}
+local function NewSection(f, key)
+	local sec = { key = key }
 	local h = CreateFrame("Button", nil, f)
 	h:SetSize(W - 20, 20)
 	h.icon = h:CreateTexture(nil, "ARTWORK")
@@ -432,7 +493,7 @@ local function NewSection(f)
 	h:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight", "ADD")
 	h:GetHighlightTexture():SetAllPoints(h.icon)
 	h:SetScript("OnClick", function()
-		open[sec] = not open[sec]
+		closed[sec.key] = not closed[sec.key]
 		Popup.Refresh()
 	end)
 	h:SetScript("OnEnter", HeaderEnter)
@@ -452,11 +513,29 @@ local function NewSection(f)
 	return sec
 end
 
+local function Lines(f)
+	local fs = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	fs:SetWidth(W - 28)
+	fs:SetJustifyH("LEFT")
+	return fs
+end
+
+-- The section of another character's needs, with the lines below it.
+local function CharSection(i)
+	local sec = frame.chars[i]
+	if not sec then
+		sec = NewSection(frame)
+		sec.lines = Lines(frame)
+		frame.chars[i] = sec
+	end
+	return sec
+end
+
 local function Build()
 	local f = CreateFrame("Frame", "YouAreNotPreparedPopup", UIParent, "BackdropTemplate")
 	f:Hide()
 	f:SetWidth(W)
-	f:SetFrameStrata("DIALOG")
+	f:SetFrameStrata("HIGH")
 	f:SetToplevel(true)
 	f:SetClampedToScreen(true)
 	f:EnableMouse(true)
@@ -464,7 +543,8 @@ local function Build()
 	f:RegisterForDrag("LeftButton")
 	f:SetScript("OnDragStart", OnDragStart)
 	f:SetScript("OnDragStop", OnDragStop)
-	f:SetScript("OnHide", EndTest)
+	f:SetScript("OnShow", OnShow)
+	f:SetScript("OnHide", OnHide)
 	f:SetBackdrop({
 		bgFile = "Interface\\Buttons\\WHITE8X8",
 		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -485,12 +565,10 @@ local function Build()
 	f.context:SetPoint("TOP", f.title, "BOTTOM", 0, -6)
 	f.context:SetWidth(W - 40)
 
-	f.items, f.buffs = NewSection(f), NewSection(f)
+	f.items, f.buffs, f.chars = NewSection(f, "items"), NewSection(f, "buffs"), {}
 	f.header, f.box = f.items.header, f.items.box
 
-	f.hints = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	f.hints:SetWidth(W - 28)
-	f.hints:SetJustifyH("LEFT")
+	f.hints = Lines(f)
 
 	f.sep = f:CreateTexture(nil, "ARTWORK")
 	f.sep:SetTexture("Interface\\Common\\UI-TooltipDivider-Transparent")
@@ -588,18 +666,22 @@ local function Places(e)
 	return table.concat(out, ", ")
 end
 
-local function Entry(item, m, x, y, area)
-	local e = { id = item.id, group = item.key ~= nil, name = item.name, items = item.items or { item.id },
-		need = item.need or item.alarm, rebuy = item.rebuy, have = item.have, missing = item.missing, sample = item.sample }
-	if e.sample then return e end
-	AddStock(e)
-	e.buy = math.max(0, e.rebuy - e.have - e.mail - e.bank - e.account)
+local function BuySource(e, m, x, y, area)
 	if e.group then
 		e.src = ns.Sources.GroupBest(e.items, m, x, y, area)
 		e.icon = e.src and e.src.id or e.items[1]
 	else
 		e.src = ns.Sources.Best(e.id, m, x, y, area)
 	end
+end
+
+local function Entry(item, m, x, y, area)
+	local e = { id = item.id, group = item.key ~= nil, name = item.name, items = item.items or { item.id },
+		need = item.need or item.alarm, rebuy = item.rebuy, have = item.have, missing = item.missing, sample = item.sample }
+	if e.sample then return e end
+	AddStock(e)
+	e.buy = math.max(0, e.rebuy - e.have - e.mail - e.bank - e.account)
+	BuySource(e, m, x, y, area)
 	-- With the buy source's price, so that Total cost shows with nothing to buy.
 	local s = e.src
 	if e.buy == 0 and e.mail + e.bank + e.account > 0 then
@@ -608,9 +690,45 @@ local function Entry(item, m, x, y, area)
 	return e
 end
 
+-- A row of what another character needs: its bags and alarm, what this character can spare, the rest to buy.
+local function CharEntry(o, m, x, y, area)
+	local e = { char = o.char, id = o.id, group = o.items ~= nil, name = o.name, items = o.items or { o.id },
+		need = o.need, rebuy = o.rebuy, have = o.have, buy = o.buy, bags = o.bags, mail = o.mail, bank = o.bank,
+		account = 0, alt = 0, alts = {} }
+	BuySource(e, m, x, y, area)
+	-- What this character holds is in the stock column already.
+	if e.src and STOCK[e.src.kind] then e.src = nil end
+	if e.buy == 0 then
+		local out = {}
+		for _, k in ipairs(SPARE) do
+			if e[k] > 0 then out[#out + 1] = L.KIND[k] end
+		end
+		e.src = { kind = "stock", text = table.concat(out, ", ") }
+	end
+	return e
+end
+
+-- One list of rows per other character, in the order Others.Needs gives.
+local function CharLists(m, x, y, area)
+	local out, by = {}, {}
+	for _, o in ipairs(ns.Others.Needs()) do
+		local c = by[o.char]
+		if not c then
+			c = { char = o.char, entries = {} }
+			by[o.char], out[#out + 1] = c, c
+		end
+		c.entries[#c.entries + 1] = CharEntry(o, m, x, y, area)
+	end
+	return out
+end
+
 local function Join(names)
 	if #names < 2 then return names[1] end
 	return table.concat(names, ", ", 1, #names - 1) .. L.AND .. names[#names]
+end
+
+local function Label(e)
+	return e.group and e.name or ItemData(e.id) or L.ITEM:format(e.id)
 end
 
 -- One line per other character that holds some of what is still to get.
@@ -624,14 +742,29 @@ local function Hints(entries)
 					t = {}
 					items[a.name], names[#names + 1] = t, a.name
 				end
-				t[#t + 1] = e.group and e.name or ItemData(e.id) or L.ITEM:format(e.id)
+				t[#t + 1] = Label(e)
 			end
 		end
 	end
-	if #names == 0 then return nil end
+	if #names == 0 then return nil, names end
 	table.sort(names)
-	for i, name in ipairs(names) do names[i] = L.LOG_ON:format(name, Join(items[name])) end
-	return table.concat(names, "\n")
+	local lines = {}
+	for i, name in ipairs(names) do lines[i] = L.LOG_ON:format(name, Join(items[name])) end
+	return table.concat(lines, "\n"), names
+end
+
+-- What to mail to the character and whether something is still to buy for it.
+local function CharLines(c)
+	local spare, buy = {}, false
+	for _, e in ipairs(c.entries) do
+		local n = e.bags + e.mail + e.bank
+		if n > 0 then spare[#spare + 1] = L.AMOUNT:format(n, Label(e)) end
+		buy = buy or e.buy > 0
+	end
+	local out = {}
+	if #spare > 0 then out[1] = L.MAIL_TO:format(Join(spare), c.char) end
+	if buy then out[#out + 1] = L.BUY_FOR:format(c.char) end
+	return table.concat(out, "\n")
 end
 
 local function InSet(e, set)
@@ -641,14 +774,13 @@ local function InSet(e, set)
 	return false
 end
 
-local function Nearby(e, m, x, y)
+local function Nearby(e, m, x, y, area)
 	local S, range = ns.Sources, Opt().range
 	if e.bank + e.account > 0 and S.Near("bank", m, x, y, range)[1] then return true end
 	if e.mail > 0 and S.Near("mail", m, x, y, range)[1] then return true end
-	for _, id in ipairs(e.items) do
-		if S.HasNearby(id, m, x, y, range) then return true end
-	end
-	return false
+	local s = e.src
+	if s and s.kind == "class" and s.name then return true end
+	return ns.Shop.Near({ id = e.id, items = e.group and e.items or nil }, m, x, y, range, area)
 end
 
 local function Option(e, kind, m, x, y, area)
@@ -656,37 +788,45 @@ local function Option(e, kind, m, x, y, area)
 	return { opt = kind, id = e.id, checked = e.src.pref == kind, cost = price and price * math.max(1, e.buy) }
 end
 
+local function AddRow(out, e, m, x, y, area)
+	out[#out + 1] = e
+	if e.group and openGroups[GroupKey(e)] then
+		for _, id in ipairs(e.items) do out[#out + 1] = { member = e.name, id = id, grey = e.grey, char = e.char } end
+	end
+	local s = e.src
+	if not e.char and e.id and openRows[e.id] and s and (s.orange or s.pref) then
+		out[#out + 1] = Option(e, "vendor", m, x, y, area)
+		out[#out + 1] = Option(e, "ah", m, x, y, area)
+	end
+end
+
 local function Rows(entries, m, x, y, area)
 	local first, near, far, out = {}, {}, {}, {}
-	local set = info and info.near
+	local set = Fresh() and info.near
 	local split = (set or reason == "nearSource") and m
+	spot = split and { m = m, x = x, y = y } or nil
 	for _, e in ipairs(entries) do
 		if set and InSet(e, set) then
 			first[#first + 1] = e
-		elseif split and not e.sample and not Nearby(e, m, x, y) then
+		elseif split and not e.sample and not Nearby(e, m, x, y, area) then
 			e.grey = true
 			far[#far + 1] = e
 		else
 			near[#near + 1] = e
 		end
 	end
-	local function Add(e)
-		out[#out + 1] = e
-		if e.group and openGroups[e.name] then
-			for _, id in ipairs(e.items) do out[#out + 1] = { member = e.name, id = id, grey = e.grey } end
-		end
-		local s = e.src
-		if openRows[e.id] and s and (s.orange or s.pref) then
-			out[#out + 1] = Option(e, "vendor", m, x, y, area)
-			out[#out + 1] = Option(e, "ah", m, x, y, area)
-		end
-	end
-	for _, e in ipairs(first) do Add(e) end
-	for _, e in ipairs(near) do Add(e) end
+	for _, e in ipairs(first) do AddRow(out, e, m, x, y, area) end
+	for _, e in ipairs(near) do AddRow(out, e, m, x, y, area) end
 	if #far > 0 then
 		out[#out + 1] = { sub = true, text = L.NOT_NEAR:format(#far) }
-		for _, e in ipairs(far) do Add(e) end
+		for _, e in ipairs(far) do AddRow(out, e, m, x, y, area) end
 	end
+	return out
+end
+
+local function CharRows(entries)
+	local out = {}
+	for _, e in ipairs(entries) do AddRow(out, e) end
 	return out
 end
 
@@ -701,14 +841,15 @@ end
 local function Section(sec, shown, y, title, rows)
 	local h = sec.header
 	h:SetShown(shown)
+	local open = shown and not closed[sec.key]
 	if shown then
 		h:ClearAllPoints()
 		h:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -y)
 		h.text:SetText(title)
-		h.icon:SetTexture(open[sec] and MINUS or PLUS)
+		h.icon:SetTexture(open and MINUS or PLUS)
 		y = y + 22
 	end
-	if not (shown and open[sec]) then
+	if not open then
 		sec.box:Hide()
 		sec.bar:Hide()
 		return y
@@ -722,10 +863,19 @@ local function Section(sec, shown, y, title, rows)
 	return y + n * ROW_H + 6
 end
 
+-- Lines of text below a section.
+local function Below(fs, text, y)
+	fs:SetShown(text ~= nil and text ~= "")
+	if not fs:IsShown() then return y end
+	fs:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -y)
+	fs:SetText(text)
+	return y + fs:GetStringHeight() + 6
+end
+
 local function Context()
 	local alt = info and info.alt
-	if alt and Opt().otherChars then return info.city and L.ALT_CITY:format(alt, info.city) or L.ALT_MAIL:format(alt) end
-	return info and info.context
+	if alt and Opt().otherChars then return info.city and L.ALT_CITY:format(alt, info.city) or L.ALT_MAIL:format(alt), alt end
+	if Fresh() then return info.context end
 end
 
 function Popup.Refresh()
@@ -736,18 +886,19 @@ function Popup.Refresh()
 		buffs = {}
 		for i = 1, 2 do buffs[i] = { sample = true, name = L.SAMPLE_BUFF:format(i) } end
 	end
-	if #items == 0 and #groups == 0 and #buffs == 0 then
+	local m, px, py = ns.Loc.Player()
+	local area = Area()
+	local chars = CharLists(m, px, py, area)
+	if #items == 0 and #groups == 0 and #buffs == 0 and #chars == 0 then
 		if frame:IsShown() then frame:Hide() end
 		return
 	end
 	local f = frame
-	local text = Context()
+	local text, alt = Context()
 	f.context:SetText(text or "")
 	f.context:SetShown(text ~= nil)
 	local y = text and 42 + f.context:GetStringHeight() or 38
 
-	local m, px, py = ns.Loc.Player()
-	local area = Area()
 	local entries, sum, costs, total = {}, { 0, 0, 0, 0 }, {}, 0
 	for i, item in ipairs(Merge(items, groups)) do
 		local e = Entry(item, m, px, py, area)
@@ -764,17 +915,34 @@ function Popup.Refresh()
 	end
 	for _, c in pairs(costs) do total = total + c end
 	local priced = next(costs) ~= nil
+	for _, c in ipairs(chars) do
+		for _, e in ipairs(c.entries) do
+			local s = e.src
+			if s and s.price then total, priced = total + s.price * e.buy, true end
+		end
+	end
 	f.header.stock:SetText(Counts(MARKS, " ", unpack(sum)))
 	f.header.sum = sum[1] + sum[2] + sum[3] + sum[4] > 0 and sum or nil
 	y = Section(f.items, #entries > 0, y, L.MISSING:format(#entries), function() return Rows(entries, m, px, py, area) end)
-	local hints = Hints(entries)
-	f.hints:SetShown(hints ~= nil)
-	if hints then
-		f.hints:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -y)
-		f.hints:SetText(hints)
-		y = y + f.hints:GetStringHeight() + 6
+	local hints, names = Hints(entries)
+	y = Below(f.hints, hints, y)
+	if not test then
+		if alt then ns.Others.Tell(alt) end
+		for _, name in ipairs(names) do ns.Others.Tell(name) end
 	end
-	local both = #entries > 0 and #buffs > 0
+	for i, c in ipairs(chars) do
+		local sec = CharSection(i)
+		sec.key = c.char
+		sec.header.stock:SetText("")
+		y = Section(sec, true, y, L.CHAR:format(c.char, #c.entries), function() return CharRows(c.entries) end)
+		y = Below(sec.lines, CharLines(c), y)
+	end
+	for i = #chars + 1, #f.chars do
+		local sec = f.chars[i]
+		Section(sec, false, y)
+		sec.lines:Hide()
+	end
+	local both = (#entries > 0 or #chars > 0) and #buffs > 0
 	f.sep:SetShown(both)
 	if both then
 		f.sep:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -y)
@@ -792,7 +960,7 @@ function Popup.Refresh()
 
 	local active = ns.Waypoints.Active()
 	f.waypoints:SetText(active and L.CLEAR or L.SET)
-	f.waypoints:SetEnabled(active or #ns.Profiles.Missing() > 0 or #ns.Profiles.MissingGroups() > 0)
+	f.waypoints:SetEnabled(active or #ns.Profiles.Missing() > 0 or #ns.Profiles.MissingGroups() > 0 or #chars > 0)
 	f.lock:SetShown(test)
 	f.drag:SetShown(test)
 	if Movable() then
@@ -811,20 +979,27 @@ local function Later()
 	end)
 end
 
-function Popup.Show(r, i)
+local function Anything()
 	local P = ns.Profiles
-	if not test and #P.Missing() == 0 and #P.MissingGroups() == 0 and #ns.Buffs.Missing() == 0 then
-		if r == "manual" then ns.Print(L.NOTHING) end
+	return #P.Missing() > 0 or #P.MissingGroups() > 0 or #ns.Buffs.Missing() > 0 or ns.Others.Needs()[1] ~= nil
+end
+
+-- again: back after a fight, without the voice and with the sections and groups as they were.
+function Popup.Show(r, i, again)
+	if r == "manual" and not again then ns.Others.Again() end
+	if not test and not Anything() then
+		if r == "manual" then ns.Print(#ns.Profiles.Active() == 0 and L.NO_PROFILE or L.NOTHING) end
 		return
 	end
 	if not frame then Build() end
+	if not (again and i == info) then openedIn = ns.Sources.Here() end
 	reason, info = r, i
 	local was = frame:IsShown()
-	if not was then open, openRows, openGroups = { [frame.items] = true, [frame.buffs] = true }, {}, {} end
+	if not (was or again) then closed, openRows, openGroups = {}, {}, {} end
 	Popup.Refresh()
 	if not was then
 		frame:Show()
-		Voice()
+		if not again then Voice() end
 	end
 end
 
@@ -843,7 +1018,7 @@ function Popup.Test()
 	end
 	if not frame then Build() end
 	test = true
-	open = { [frame.items] = true, [frame.buffs] = true }
+	closed = {}
 	if frame:IsShown() then
 		Popup.Refresh()
 		Voice()
@@ -857,7 +1032,7 @@ end
 
 ns.OnReady(function()
 	for _, ev in ipairs({ "YANP_NEEDS_CHANGED", "YANP_PRICES_CHANGED", "YANP_SOURCES_CHANGED", "YANP_ROUTE_CHANGED",
-		"YANP_BUFFS_CHANGED", "YANP_STOCK_CHANGED", "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT" }) do
+		"YANP_BUFFS_CHANGED", "YANP_STOCK_CHANGED", "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT", "ZONE_CHANGED_NEW_AREA" }) do
 		ns.On(ev, Later)
 	end
 	ns.On("YANP_OPTIONS_CHANGED", function()

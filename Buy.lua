@@ -32,7 +32,7 @@ local L = {
 	NO_LAST = "No last price to compare.",
 	NOW = "Now: %s each",
 	OVER = "%d%% above your last price. The buy buttons skip it.",
-	BIG = "Only in a stack of %d. The buy buttons skip it.",
+	BIG = "Only in a stack of %d.",
 	FEW = "Only %d listed.",
 	LOT = "Sold in lots of %d.",
 	AH_CHEAPER = "Auction house: %s each",
@@ -65,10 +65,12 @@ local BACKDROP = {
 	insets = { left = 4, right = 4, top = 4, bottom = 4 },
 }
 
-local wins, dismissed, bought = {}, {}, {}
+local wins, dismissed, moving = {}, {}, {}
 local ah = { st = {}, rows = {}, byKey = {}, slots = {}, recent = {} }
-local merchantOpen, merchantShown, nearVendors, vendorKey, here, run, sellers, pending
+local merchantOpen, merchantShown, nearVendors, vendorKey, here, run, pending
 local Later, CanBuy, BuyRow
+
+local Shop = ns.Shop
 
 local function Opt() return ns.db.options end
 
@@ -82,137 +84,6 @@ local function num(v)
 end
 
 local function Cash() return num(GetMoney()) or 0 end
-
--- Bought at the auction house this session and not yet counted in the mailbox.
-local function Left(id)
-	local b = bought[id]
-	if not b then return 0 end
-	local mail = ns.Stock.Mail(id)
-	b.n, b.mail = b.n - math.max(0, mail - b.mail), mail
-	if b.n > 0 then return b.n end
-	bought[id] = nil
-	return 0
-end
-
-function B.Bought(id)
-	return Left(id)
-end
-
--- One item or the sum over a group: bags, and elsewhere the mail, bank, account bank and what is bought on the way.
-local function Want(w, ids, alarm, rebuy)
-	local have, other, left = 0, 0, 0
-	for _, id in ipairs(ids) do
-		local l = Left(id)
-		have = have + (C_Item.GetItemCount(id) or 0)
-		other = other + ns.Stock.Mail(id) + ns.Stock.Bank(id) + ns.Stock.Account(id) + l
-		left = left + l
-	end
-	if have >= rebuy then return nil end
-	w.n, w.left = math.max(0, rebuy - have - other), left
-	w.short, w.miss = have + other < alarm, have < alarm
-	return w
-end
-
-local function Before(a, b)
-	if a.miss ~= b.miss then return a.miss end
-	if a.sort ~= b.sort then
-		if a.sort and b.sort then return a.sort < b.sort end
-		return a.sort ~= nil
-	end
-	if a.id and b.id then return a.id < b.id end
-	if a.id or b.id then return a.id ~= nil end
-	return a.key < b.key
-end
-
--- Items and groups below their rebuy, the missing ones first: n tops them up to it, short means below the alarm
--- with the stock elsewhere, miss below it in the bags as the popup counts.
-local function Needs()
-	local P, out = ns.Profiles, {}
-	local rebuy = P.RequiredRebuy()
-	for id, alarm in pairs(P.Required()) do
-		local name = C_Item.GetItemNameByID(id)
-		out[#out + 1] = Want({ key = id, id = id, sort = name and name:lower() }, { id }, alarm, rebuy[id])
-	end
-	for _, g in ipairs(P.RequiredGroups()) do
-		out[#out + 1] = Want({ key = g.key, name = g.name, items = g.items, sort = g.name:lower() }, g.items, g.alarm, g.rebuy)
-	end
-	table.sort(out, Before)
-	return out
-end
-
-local function NeedOf(key)
-	for _, w in ipairs(Needs()) do
-		if w.key == key then return w end
-	end
-end
-
-local function VendorPrice(id)
-	local best
-	for _, p in ipairs(ns.Sources.VendorsFor(id)) do
-		if not best or p.price < best then best = p.price end
-	end
-	return best
-end
-
-local function Kind(w, m, x, y, area)
-	if w.items then
-		local s = ns.Sources.GroupBest(w.items, m, x, y, area)
-		return s and s.kind
-	end
-	local id = w.id
-	local pref = ns.Sources.Pref(id)
-	if pref then return pref end
-	local s = ns.Sources.Best(id, m, x, y, area)
-	if s and (s.kind == "vendor" or s.kind == "ah") then return s.kind end
-	local a, v = ns.Prices.Get(id), VendorPrice(id)
-	if a and not (v and v <= a) then return "ah" end
-	return v and "vendor" or nil
-end
-
--- What w buys from a vendor: nothing when its source is the auction house; a group whose source is a vendor only
--- its cheapest items.
-local function VendorIds(w, m, x, y, area)
-	local kind = Kind(w, m, x, y, area)
-	if kind == "ah" then return {} end
-	if not w.items then return { w.id } end
-	if kind ~= "vendor" then return w.items end
-	local best, ids = ns.Sources.GroupBest(w.items, m, x, y, area), {}
-	for _, id in ipairs(w.items) do
-		local s = ns.Sources.GroupBest({ id }, m, x, y, area)
-		if s and s.kind == "vendor" and s.price <= best.price then ids[#ids + 1] = id end
-	end
-	return ids
-end
-
--- A group's members whose own source is not a vendor, else all of them.
-local function AuctionIds(w, m, x, y, area)
-	local ids = {}
-	for _, id in ipairs(w.items) do
-		local s = ns.Sources.GroupBest({ id }, m, x, y, area)
-		if not (s and s.kind == "vendor") then ids[#ids + 1] = id end
-	end
-	return ids[1] and ids or w.items
-end
-
--- [npc] = { [itemID] = vendor point } for what is still to buy from a vendor; short when it sells something below its alarm.
-local function Sellers(m, x, y, area)
-	if not sellers then
-		sellers = {}
-		for _, w in ipairs(Needs()) do
-			if w.n > 0 then
-				for _, id in ipairs(VendorIds(w, m, x, y, area)) do
-					for _, p in ipairs(ns.Sources.VendorsFor(id)) do
-						local t = sellers[p.npc] or {}
-						sellers[p.npc] = t
-						if not t[id] or p.price < t[id].price then t[id] = p end
-						t.short = t.short or w.short
-					end
-				end
-			end
-		end
-	end
-	return sellers
-end
 
 local function Tip(e, text, c)
 	e.tip[#e.tip + 1] = { text, c }
@@ -306,7 +177,8 @@ local function InitRow(row, e)
 	row.icon:SetTexture(C_Item.GetItemIconByID(e.id) or QUESTION)
 	row.icon:SetDesaturated(e.grey and true or false)
 	name = name or L.ITEM:format(e.id)
-	row.name:SetText(e.group and L.GROUP:format(e.group, name) or name)
+	local owner = e.char and (e.char:match("^[^ ]+") or e.char) or e.group
+	row.name:SetText(owner and L.GROUP:format(owner, name) or name)
 	row.count:SetText(e.count)
 	row.cost:SetText(e.text or ns.Money(e.cost))
 	local q = not e.grey and quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
@@ -348,17 +220,47 @@ local function SetButton(b, n, ok, tip)
 	b:SetEnabled(ok and n > 0)
 end
 
+-- Dragged by the title to a place that is kept: the offset of its top left corner from UIParent's.
+local function OnDragStart(grip)
+	local f = grip:GetParent()
+	moving[f] = true
+	f:StartMoving()
+end
+
+local function OnDragStop(grip)
+	local f = grip:GetParent()
+	f:StopMovingOrSizing()
+	f:SetUserPlaced(false)
+	moving[f] = nil
+	local o = Opt().lists[f.kind]
+	o.x, o.y = math.floor(f:GetLeft() + 0.5), math.floor(f:GetTop() - UIParent:GetTop() + 0.5)
+	f:ClearAllPoints()
+	f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", o.x, o.y)
+end
+
 local function NewWindow(name, kind, onClick)
 	local f = CreateFrame("Frame", name, UIParent, "BackdropTemplate")
 	f:Hide()
+	f.kind = kind
 	f:SetWidth(W)
-	f:SetFrameStrata("HIGH")
+	f:SetFrameStrata("DIALOG")
 	f:SetToplevel(true)
 	f:SetClampedToScreen(true)
 	f:EnableMouse(true)
+	f:SetMovable(true)
 	f:SetBackdrop(BACKDROP)
 	f:SetBackdropColor(0.05, 0.05, 0.05, 0.9)
 	f:SetBackdropBorderColor(1, 0.82, 0, 1)
+
+	local grip = CreateFrame("Frame", nil, f)
+	grip:SetPoint("TOPLEFT", f, "TOPLEFT", 4, -4)
+	grip:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", -34, -36)
+	grip:EnableMouse(true)
+	grip:RegisterForDrag("LeftButton")
+	grip:SetScript("OnDragStart", OnDragStart)
+	grip:SetScript("OnDragStop", OnDragStop)
+	grip:SetScript("OnHide", function() if moving[f] then OnDragStop(grip) end end)
+	f.grip = grip
 
 	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
 	close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, -2)
@@ -398,18 +300,26 @@ end
 -- The missing rows, then the others below a Top up line with what they add; the total is what Buy missing spends.
 local function Fill(f, entries)
 	local list, all, miss, open, up, sub = {}, {}, {}, 0, 0, nil
-	f.entries, f.ids = entries, {}
+	local sorted = {}
 	for _, e in ipairs(entries) do
+		if e.miss then sorted[#sorted + 1] = e end
+	end
+	for _, e in ipairs(entries) do
+		if not e.miss then sorted[#sorted + 1] = e end
+	end
+	f.entries, f.ids = sorted, {}
+	for _, e in ipairs(sorted) do
 		if not e.miss and not sub and list[1] and list[1].miss then
 			sub = { sub = true }
 			list[#list + 1] = sub
 		end
 		list[#list + 1] = e
 		f.ids[e.id] = true
-		-- One purchase covers an item that an item row and a group row both buy.
+		-- One purchase covers an item that an item row and a group row both buy; other characters' rows buy their own.
+		local k = e.char and e.key or e.id
 		if e.cost then
-			all[e.id] = math.max(all[e.id] or 0, e.cost)
-			if e.miss then miss[e.id] = math.max(miss[e.id] or 0, e.cost) end
+			all[k] = math.max(all[k] or 0, e.cost)
+			if e.miss then miss[k] = math.max(miss[k] or 0, e.cost) end
 		elseif e.unpriced and e.miss then
 			open = open + 1
 		elseif e.unpriced then
@@ -428,9 +338,15 @@ local function Fill(f, entries)
 	f.total:SetText(open > 0 and L.TOTAL_PART:format(ns.Money(sum), open) or L.TOTAL:format(ns.Money(sum)))
 end
 
+-- A dragged place, else beside Blizzard's window unless an addon has scaled it away.
 local function Place(f, panel, other)
+	if moving[f] then return end
+	local o = Opt().lists[f.kind]
+	local x, y = tonumber(o.x), tonumber(o.y)
 	f:ClearAllPoints()
-	if panel and panel:IsShown() then
+	if x and y then
+		f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x, y)
+	elseif panel and panel:IsShown() and panel:GetScale() > 0.01 then
 		f:SetPoint("TOPLEFT", panel, "TOPRIGHT", 6, 0)
 	elseif other and other:IsShown() then
 		f:SetPoint("TOPLEFT", other, "BOTTOMLEFT", 0, -6)
@@ -467,7 +383,7 @@ end
 -- Where w buys at this merchant: its item, or the group member that is cheapest here and can be bought.
 local function Offer(w, index, m, x, y, area)
 	local bi, binfo, bid, bunit
-	for _, id in ipairs(VendorIds(w, m, x, y, area)) do
+	for _, id in ipairs(Shop.VendorIds(w, m, x, y, area)) do
 		local i = index[id]
 		local info = i and C_MerchantFrame.GetItemInfo(i)
 		if type(info) == "table" then
@@ -490,7 +406,8 @@ local function MerchantEntries(needs)
 			local lot, price, avail = math.max(1, num(info.stackCount) or 1), num(info.price) or 0, num(info.numAvailable) or -1
 			local count = math.ceil(w.n / lot) * lot
 			if avail >= 0 then count = math.min(count, math.floor(avail / lot) * lot) end
-			local e = { key = w.key, id = id, group = w.name, short = w.short, miss = w.miss, count = count, tip = {} }
+			local e = { key = w.key, id = id, group = w.name, char = w.char, short = w.miss and w.n > 0, miss = w.miss, count = count,
+				tip = {} }
 			if info.hasExtendedCost or info.isPurchasable == false then
 				e.grey, e.count, e.text = true, w.n, L.CANNOT
 			elseif count == 0 then
@@ -499,7 +416,7 @@ local function MerchantEntries(needs)
 				e.cost = price / lot * count
 				VendorTip(e, id, price / lot, lot)
 			end
-			StockTip(e, id, Left(id))
+			StockTip(e, id, Shop.Bought(id))
 			out[#out + 1] = e
 		end
 	end
@@ -508,20 +425,20 @@ end
 
 local function NearEntries(needs)
 	local m, x, y, area = Where()
-	local s, out = Sellers(m, x, y, area), {}
+	local s, out = Shop.Sellers(m, x, y, area), {}
 	for _, w in ipairs(needs) do
 		local best, id
-		for _, item in ipairs(w.n > 0 and VendorIds(w, m, x, y, area) or {}) do
+		for _, item in ipairs(w.n > 0 and Shop.VendorIds(w, m, x, y, area) or {}) do
 			for npc in pairs(nearVendors) do
 				local p = s[npc] and s[npc][item]
 				if p and (not best or p.price < best.price) then best, id = p, item end
 			end
 		end
 		if best then
-			local e = { key = w.key, id = id, group = w.name, short = w.short, miss = w.miss, count = w.n, cost = best.price * w.n,
-				tip = {} }
+			local e = { key = w.key, id = id, group = w.name, char = w.char, short = w.miss and w.n > 0, miss = w.miss,
+				count = w.n, cost = best.price * w.n, tip = {} }
 			VendorTip(e, id, best.price, 1)
-			StockTip(e, id, Left(id))
+			StockTip(e, id, Shop.Bought(id))
 			out[#out + 1] = e
 		end
 	end
@@ -568,7 +485,7 @@ local function Step()
 	local index = MerchantIndex()
 	local m, x, y, area = Where()
 	while run.keys[1] do
-		local w = NeedOf(run.keys[1])
+		local w = Shop.NeedOf(run.keys[1])
 		local i, info, id
 		if w and w.n > 0 then i, info, id = Offer(w, index, m, x, y, area) end
 		if type(info) == "table" and not info.hasExtendedCost and info.isPurchasable ~= false then
@@ -613,9 +530,9 @@ local function RefreshVendor()
 	local f, entries, title = wins.vendor, nil, nil
 	if Opt().buyVendor and not dismissed.vendor then
 		if merchantOpen then
-			entries, title = MerchantEntries(Needs()), NpcName()
+			entries, title = MerchantEntries(Shop.Needs()), NpcName()
 		elseif nearVendors then
-			entries, title = NearEntries(Needs()), NearName()
+			entries, title = NearEntries(Shop.Needs()), NearName()
 		end
 	end
 	local show = entries and #entries > 0 and merchantShown
@@ -676,7 +593,7 @@ end
 -- A slot is one item of a row with its own search state: { id, n, s }.
 local function Buyable(sl)
 	local c = sl.s.cur
-	return sl.n > 0 and c ~= nil and c.qty > 0 and not c.big and not Over(sl.s)
+	return sl.n > 0 and c ~= nil and c.qty > 0 and not Over(sl.s)
 end
 
 local function Waiting(sl)
@@ -689,26 +606,37 @@ local function Now(sl)
 	return c and c.qty > 0 and c.total / c.qty or nil
 end
 
--- What a row shows and buys. A group waits for all its searches, then takes the cheapest member that can be
--- bought, else the cheapest one listed, else the one with the lowest last price.
+-- Of two listed slots: the lower buyout when neither fits, the smaller stack on a tie, else the lower price each.
+local function Better(a, b)
+	local x, y = a.s.cur, b.s.cur
+	if x.big then return x.total < y.total or x.total == y.total and x.qty < y.qty end
+	return Now(a) < Now(b)
+end
+
+-- What a row shows and buys. A group waits for all its searches, then takes the member that is cheapest now, among
+-- those with a stack that fits when one has; with none listed the one with the lowest last price.
 local function Pick(r)
-	local buy, listed, low
+	local best, fits, low
 	for _, sl in ipairs(r.slots) do
 		if Waiting(sl) then return sl end
-		local now, last = Now(sl), sl.s.last
-		if Buyable(sl) and (not buy or now < Now(buy)) then buy = sl end
-		if now and (not listed or now < Now(listed)) then listed = sl end
+		local c = sl.s.cur
+		fits = fits or c ~= nil and c.qty > 0 and not c.big
+	end
+	for _, sl in ipairs(r.slots) do
+		local c, last = sl.s.cur, sl.s.last
+		if c and c.qty > 0 and not (fits and c.big) and (not best or Better(sl, best)) then best = sl end
 		if not low or last and (not low.s.last or last < low.s.last) then low = sl end
 	end
-	return buy or listed or low
+	return best or low
 end
 
 local function AuctionEntry(r)
 	local p = ah.purchase
 	local buying = r.n > 0 and p and p.key == r.key
 	local id, s = buying and p.id or r.pick.id, buying and p.s or r.pick.s
+	if r.n == 0 and r.st.gotId then id, s = r.st.gotId, r.st.m and r.st.m[r.st.gotId] or s end
 	local c = s.cur
-	local e = { key = r.key, id = id, group = r.name, count = r.n, miss = r.miss, tip = {} }
+	local e = { key = r.key, id = id, group = r.name, char = r.char, count = r.n, miss = r.miss, tip = {} }
 	Tip(e, s.last and L.LAST:format(ns.Money(s.last)) or L.NO_LAST)
 	if r.n == 0 then
 		e.count, e.text, e.color = r.st.got or r.left, L.IN_MAIL, GREEN
@@ -716,7 +644,7 @@ local function AuctionEntry(r)
 		e.count, e.text, e.cost = p.qty, L.BUYING, p.total
 	elseif c and c.qty > 0 then
 		e.count, e.cost = c.qty, c.total
-		local unit, v, over = c.total / c.qty, VendorPrice(id), Over(s)
+		local unit, v, over = c.total / c.qty, Shop.VendorPrice(id), Over(s)
 		Tip(e, L.NOW:format(ns.Money(unit)))
 		if v and v < unit then
 			e.color = ORANGE
@@ -726,7 +654,7 @@ local function AuctionEntry(r)
 			e.text, e.color, e.button = L.HIGHER:format(over, ns.Money(c.total)), RED, true
 			Tip(e, L.OVER:format(over), RED)
 		elseif c.big then
-			e.color, e.button = ORANGE, true
+			e.color = ORANGE
 			Tip(e, L.BIG:format(c.qty), ORANGE)
 		elseif c.qty < r.n then
 			Tip(e, L.FEW:format(c.qty))
@@ -742,7 +670,7 @@ local function AuctionEntry(r)
 			e.text = L.NO_PRICE
 		end
 	end
-	StockTip(e, id, Left(id))
+	StockTip(e, id, Shop.Bought(id))
 	return e
 end
 
@@ -763,12 +691,14 @@ local function AuctionEntries(needs)
 	local rows, byKey, slots, out = {}, {}, {}, {}
 	for _, w in ipairs(needs) do
 		local st = ah.st[w.key]
-		if w.left > 0 or (st and st.got) or (w.n > 0 and Kind(w, m, x, y, area) == "ah") then
-			local r = { key = w.key, name = w.name, n = w.n, left = w.left, short = w.short, miss = w.miss, slots = {} }
-			if w.items then
+		if w.left > 0 or (st and st.got) or (w.n > 0 and Shop.Kind(w, m, x, y, area) == "ah") then
+			local r = { key = w.key, name = w.name, char = w.char, n = w.n, left = w.left, short = w.miss and w.n > 0, miss = w.miss,
+				slots = {} }
+			if w.items or w.char then
 				st = st or { m = {} }
 				ah.st[w.key] = st
-				for i, id in ipairs(AuctionIds(w, m, x, y, area)) do r.slots[i] = Slot(st.m, id, w.n) end
+				local ids = w.items and Shop.AuctionIds(w, m, x, y, area) or { w.id }
+				for i, id in ipairs(ids) do r.slots[i] = Slot(st.m, id, w.n) end
 			else
 				r.slots[1] = Slot(ah.st, w.id, w.n)
 				st = r.slots[1].s
@@ -779,8 +709,10 @@ local function AuctionEntries(needs)
 				slots[sl.id] = list
 				list[#list + 1] = sl
 			end
-			rows[#rows + 1] = r
-			byKey[w.key] = r
+			if r.slots[1] then
+				rows[#rows + 1] = r
+				byKey[w.key] = r
+			end
 		end
 	end
 	ah.rows, ah.byKey, ah.slots = rows, byKey, slots
@@ -819,14 +751,9 @@ local function Found(id)
 end
 
 local function Book(p)
-	local st, b = ah.st[p.key], bought[p.id]
-	if st then st.got = (st.got or 0) + p.qty end
-	if b then
-		b.n = b.n + p.qty
-	else
-		bought[p.id] = { n = p.qty, mail = p.mail }
-	end
-	sellers = nil
+	local st = ah.st[p.key]
+	if st then st.got, st.gotId = (st.got or 0) + p.qty, p.id end
+	Shop.Book(p.id, p.qty, p.mail)
 end
 
 local function Finish(p, got)
@@ -916,7 +843,7 @@ local function RefreshAuction()
 	local f = wins.ah
 	local entries, miss, all, any = {}, 0, 0, false
 	if Opt().buyAuction and (ah.open or ah.near) and not dismissed.ah then
-		entries = AuctionEntries(Needs())
+		entries = AuctionEntries(Shop.Needs())
 		for _, r in ipairs(ah.rows) do
 			any = any or r.short
 			if Buyable(r.pick) then
@@ -959,10 +886,9 @@ local function Tick()
 	if ns.InCombat() then return end
 	local o = Opt()
 	local m, x, y, area = Where()
-	if area ~= here then sellers = nil end
 	local found, keys, new = nil, {}, false
 	if m and o.buyVendor then
-		local s = Sellers(m, x, y, area)
+		local s = Shop.Sellers(m, x, y, area)
 		for _, p in ipairs(ns.Sources.Near("vendor", m, x, y, o.range)) do
 			if s[p.npc] and s[p.npc].short and not (found and found[p.npc] ~= nil) then
 				found = found or {}
@@ -1008,11 +934,7 @@ end
 
 ns.OnReady(function()
 	for _, ev in ipairs({ "YANP_NEEDS_CHANGED", "YANP_STOCK_CHANGED", "YANP_SOURCES_CHANGED", "YANP_PRICES_CHANGED" }) do
-		ns.On(ev, function()
-			for id in pairs(bought) do Left(id) end
-			sellers = nil
-			Later()
-		end)
+		ns.On(ev, Later)
 	end
 	ns.On("MERCHANT_UPDATE", Later)
 	ns.On("GET_ITEM_INFO_RECEIVED", Loaded)
@@ -1038,7 +960,6 @@ ns.OnReady(function()
 			run.pending = nil
 			C_Timer.After(0.2, Step)
 		end
-		sellers = nil
 		for _, f in pairs(wins) do
 			if f:IsShown() then return Later() end
 		end
@@ -1100,7 +1021,8 @@ ns.OnReady(function()
 				if q and q > 0 and price and auction and not x.containsOwnerItem then
 					local c = { auction = auction, qty = q, total = price, big = q > sl.n, need = sl.n }
 					if not best or (best.big and not c.big)
-						or (best.big == c.big and (c.big and c.qty < best.qty or not c.big and price / q < best.total / best.qty)) then
+						or (best.big == c.big and (c.big and (price < best.total or price == best.total and q < best.qty)
+							or not c.big and price / q < best.total / best.qty)) then
 						best = c
 					end
 				end

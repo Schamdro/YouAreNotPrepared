@@ -58,20 +58,30 @@ function Area.Player()
 	return zone, sub ~= "" and sub or zone
 end
 
+local function PartyRow(unit)
+	local full, main = ns.FullName(unit), plain(UnitName(unit), "string")
+	if not full then return nil end
+	local found
+	for i = 1, plain(GetNumGroupMembers(), "number") or 0 do
+		local name = plain(GetRaidRosterInfo(i), "string")
+		name = name and name:match("^[^-]+")
+		if name == full then return i end
+		if name == main then found = found or i end
+	end
+	return found
+end
+
 local function RosterIndex(unit)
 	local i = tonumber(unit:match("^raid(%d+)$"))
 	if i or IsInRaid() then return i end
-	i = tonumber(unit:match("^party(%d+)$"))
-	return i and i + 1, true
+	return unit:match("^party%d+$") and PartyRow(unit)
 end
 
 local function RosterZone(unit)
-	local i, party = RosterIndex(unit)
+	local i = RosterIndex(unit)
 	if not i then return nil end
-	local name, _, _, _, _, _, zone, online = GetRaidRosterInfo(i)
+	local _, _, _, _, _, _, zone, online = GetRaidRosterInfo(i)
 	if ns.IsSecret(online) or not online then return nil end
-	name = plain(name, "string")
-	if party and (not name or name:match("^[^-]+") ~= plain(UnitName(unit), "string")) then return nil end
 	zone = plain(zone, "string")
 	return zone ~= "" and zone or nil
 end
